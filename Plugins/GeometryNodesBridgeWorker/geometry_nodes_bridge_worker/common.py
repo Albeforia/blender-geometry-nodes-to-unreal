@@ -37,16 +37,6 @@ def get_supported_gn_socket_type(socket_type: str) -> str | None:
     return None
 
 
-def get_numeric_sequence_length(value) -> int | None:
-    if value is None or isinstance(value, (str, bytes)):
-        return None
-
-    try:
-        return len(value)
-    except TypeError:
-        return None
-
-
 def coerce_numeric_sequence(
     value,
     expected_length: int,
@@ -94,38 +84,6 @@ def to_float_list(value, expected_length: int, fallback: float = 0.0) -> list[fl
         components.extend([fallback] * (expected_length - len(components)))
 
     return [float(component) for component in components[:expected_length]]
-
-
-def normalize_enum_items(raw_items) -> list[dict[str, object]]:
-    options: list[dict[str, object]] = []
-
-    for index, raw_item in enumerate(raw_items or []):
-        option_id = ""
-        option_label = ""
-        option_value = index
-
-        if isinstance(raw_item, dict):
-            option_id = str(raw_item.get("identifier") or raw_item.get("id") or "")
-            option_label = str(raw_item.get("name") or raw_item.get("label") or "")
-            option_value = int(raw_item.get("value", index))
-        elif isinstance(raw_item, (list, tuple)):
-            if len(raw_item) > 0 and raw_item[0] is not None:
-                option_id = str(raw_item[0])
-            if len(raw_item) > 1 and raw_item[1] is not None:
-                option_label = str(raw_item[1])
-            if len(raw_item) > 4 and raw_item[4] is not None:
-                option_value = int(raw_item[4])
-        elif raw_item is not None:
-            option_id = str(raw_item)
-
-        if not option_id:
-            option_id = option_label or f"Option_{index}"
-        if not option_label:
-            option_label = option_id
-
-        options.append({"id": option_id, "label": option_label, "value": option_value})
-
-    return options
 
 
 def get_interface_item_category_path(item) -> str:

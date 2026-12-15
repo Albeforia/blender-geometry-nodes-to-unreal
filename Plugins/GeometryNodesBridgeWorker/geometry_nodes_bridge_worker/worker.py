@@ -21,10 +21,8 @@ from .common import (
     coerce_numeric_sequence,
     elapsed_ms,
     get_interface_item_category_path,
-    get_numeric_sequence_length,
     get_supported_gn_socket_type,
     make_extract_timing_breakdown,
-    normalize_enum_items,
     np,
     to_float_list,
 )
@@ -653,40 +651,34 @@ class BridgeWorker:
             if description:
                 entry["description"] = description
 
-            if input_type == "float":
-                entry["default"] = float(modifier.get(item.identifier, getattr(item, "default_value", 0.0)))
-                entry["min"] = float(getattr(item, "min_value", -100000.0))
-                entry["max"] = float(getattr(item, "max_value", 100000.0))
-            elif input_type == "integer":
-                entry["default"] = int(modifier.get(item.identifier, getattr(item, "default_value", 0)))
-                entry["min"] = int(getattr(item, "min_value", -2147483648))
-                entry["max"] = int(getattr(item, "max_value", 2147483647))
+            socket = getattr(modifier.properties.inputs, item.identifier)
+            if input_type in {"float", "integer"}:
+                entry["default"] = socket.value
+                entry["min"] = item.min_value
+                entry["max"] = item.max_value
             elif input_type == "boolean":
-                entry["default_bool"] = bool(modifier.get(item.identifier, getattr(item, "default_value", False)))
+                entry["default_bool"] = socket.value
             elif input_type == "vector3":
-                entry["default_vector"] = to_float_list(
-                    modifier.get(item.identifier, getattr(item, "default_value", (0.0, 0.0, 0.0))),
-                    3,
-                )
+                entry["default_vector"] = to_float_list(socket.value, 3)
             elif input_type == "color":
-                entry["default_color"] = to_float_list(
-                    modifier.get(item.identifier, getattr(item, "default_value", (0.0, 0.0, 0.0, 1.0))),
-                    4,
-                )
+                entry["default_color"] = to_float_list(socket.value, 4)
             elif input_type == "string":
-                entry["default_string"] = str(modifier.get(item.identifier, getattr(item, "default_value", "")))
+                entry["default_string"] = socket.value
             elif input_type == "enum":
-                enum_options = self.get_modifier_enum_options(modifier, item.identifier)
-                if not enum_options:
+                # Blender stores an identifier, while Unreal serializes the RNA enum value.
+                options = socket.bl_rna.properties["value"].enum_items
+                if not options:
                     continue
 
-                valid_values = {int(option["value"]) for option in enum_options}
-                current_value = int(modifier.get(item.identifier, enum_options[0]["value"]))
-                if current_value not in valid_values:
-                    current_value = int(enum_options[0]["value"])
+                selected = options.get(socket.value)
+                if selected is None:
+                    raise RuntimeError(f"Unknown menu selection '{socket.value}' for Geometry Nodes input '{item.identifier}'")
 
-                entry["default"] = current_value
-                entry["enum_options"] = enum_options
+                entry["default"] = selected.value
+                entry["enum_options"] = [
+                    {"id": option.identifier, "label": option.name, "value": option.value}
+                    for option in options
+                ]
 
             schema.append(entry)
 
@@ -756,32 +748,13 @@ class BridgeWorker:
             **target_description_payload,
         )
 
-    def get_modifier_enum_options(self, modifier, identifier: str) -> list[dict[str, object]]:
-        try:
-            ui_metadata = modifier.id_properties_ui(identifier).as_dict()
-        except (AttributeError, KeyError, TypeError):
-            return []
-
-        return normalize_enum_items(ui_metadata.get("items"))
-
-    def coerce_enum_value(self, modifier, identifier: str, raw_value) -> int:
-        enum_options = self.get_modifier_enum_options(modifier, identifier)
-        if not enum_options:
-            raise RuntimeError(f"Geometry Nodes enum input '{identifier}' does not expose any options")
-
-        valid_values = {int(option["value"]) for option in enum_options}
-
-        if isinstance(raw_value, str):
-            for option in enum_options:
-                if raw_value == option["id"] or raw_value == option["label"]:
-                    return int(option["value"])
-            raise RuntimeError(f"Unknown enum option '{raw_value}' for Geometry Nodes input '{identifier}'")
-
-        coerced_value = int(raw_value)
-        if coerced_value not in valid_values:
-            raise RuntimeError(f"Invalid enum value '{coerced_value}' for Geometry Nodes input '{identifier}'")
-
-        return coerced_value
+    @staticmethod
+    def resolve_enum_identifier(socket, identifier: str, raw_value) -> str:
+        options = socket.bl_rna.properties["value"].enum_items
+        for option in options:
+            if raw_value in (option.value, option.identifier, option.name):
+                return option.identifier
+        raise RuntimeError(f"Unknown enum option '{raw_value}' for Geometry Nodes input '{identifier}'")
 
     def apply_geometry_nodes_inputs(self, target_object, modifier, values: dict[str, object]) -> None:
         if modifier is None or modifier.node_group is None or not isinstance(values, dict):
@@ -802,42 +775,26 @@ class BridgeWorker:
             if identifier not in values:
                 continue
 
-            use_attribute_key = f"{identifier}_use_attribute"
-            attribute_name_key = f"{identifier}_attribute_name"
-            if use_attribute_key in modifier.keys():
-                modifier[use_attribute_key] = False
-            if attribute_name_key in modifier.keys():
-                modifier[attribute_name_key] = ""
-
+            socket = getattr(modifier.properties.inputs, identifier)
+            value = values[identifier]
             if input_type == "float":
-                modifier[identifier] = float(values[identifier])
+                value = float(value)
             elif input_type == "integer":
-                modifier[identifier] = int(values[identifier])
+                value = int(value)
             elif input_type == "boolean":
-                modifier[identifier] = bool(values[identifier])
+                value = bool(value)
             elif input_type == "vector3":
-                existing_value = modifier.get(identifier, None)
-                target_length = get_numeric_sequence_length(existing_value) or 3
-                modifier[identifier] = coerce_numeric_sequence(
-                    values[identifier],
-                    target_length,
-                    ("x", "y", "z"),
-                    existing_value,
-                )
+                value = coerce_numeric_sequence(value, len(socket.value), ("x", "y", "z"), socket.value)
             elif input_type == "color":
-                existing_value = modifier.get(identifier, None)
-                target_length = get_numeric_sequence_length(existing_value) or 4
-                modifier[identifier] = coerce_numeric_sequence(
-                    values[identifier],
-                    target_length,
-                    ("r", "g", "b", "a"),
-                    existing_value,
-                )
+                value = coerce_numeric_sequence(value, len(socket.value), ("r", "g", "b", "a"), socket.value)
             elif input_type == "string":
-                modifier[identifier] = str(values[identifier])
+                value = str(value)
             elif input_type == "enum":
-                modifier[identifier] = self.coerce_enum_value(modifier, identifier, values[identifier])
+                value = self.resolve_enum_identifier(socket, identifier, value)
 
+            if socket.type != "VALUE":
+                socket.type = "VALUE"
+            socket.value = value
             did_apply_value = True
 
         if did_apply_value and target_object is not None:

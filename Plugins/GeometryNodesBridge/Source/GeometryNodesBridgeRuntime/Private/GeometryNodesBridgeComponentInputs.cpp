@@ -222,7 +222,12 @@ UUserDefinedEnum* UGeometryNodesBridgeComponent::GetOrCreateRuntimeEnum(const FB
     }
 
     TArray<TPair<FName, int64>> EmptyNames;
-    RuntimeEnum->SetEnums(EmptyNames, UEnum::ECppForm::Namespaced);
+    RuntimeEnum->SetEnums(
+        EmptyNames,
+        UEnum::ECppForm::Namespaced,
+        UEnum::EUnderlyingType::uint8,
+        EEnumFlags::None,
+        UEnum::EAddMaxKeyIfMissing::Yes);
 
     TArray<TPair<FName, int64>> Names;
     Names.Reserve(Entry.EnumOptions.Num());
@@ -250,7 +255,12 @@ UUserDefinedEnum* UGeometryNodesBridgeComponent::GetOrCreateRuntimeEnum(const FB
         }
     }
 
-    if (!RuntimeEnum->SetEnums(Names, UEnum::ECppForm::Namespaced))
+    if (!RuntimeEnum->SetEnums(
+            Names,
+            UEnum::ECppForm::Namespaced,
+            UEnum::EUnderlyingType::uint8,
+            EEnumFlags::None,
+            UEnum::EAddMaxKeyIfMissing::Yes))
     {
         UE_LOG(LogGeometryNodesBridge, Warning, TEXT("Failed to configure runtime enum for bridge input '%s'."), *Entry.Id.ToString());
         return nullptr;
