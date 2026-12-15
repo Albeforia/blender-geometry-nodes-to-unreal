@@ -8,6 +8,11 @@ struct FGeometryNodesBridgeJsonMessage
 {
     EGeometryNodesBridgeMessageType Type = EGeometryNodesBridgeMessageType::Unknown;
     TSharedPtr<FJsonObject> Payload;
+
+    // Snapshot of the worker's double-buffered slot, owned by this reply until dispatch.
+    TSharedPtr<FBridgeDecodedMesh> Mesh;
+    TSharedPtr<FBridgeDecodedInstanceBake> InstanceBake;
+    double ReadDecodeMs = 0.0;
 };
 
 namespace GeometryNodesBridge

@@ -19,6 +19,7 @@ FGeometryNodesBridgeWorkerSession::~FGeometryNodesBridgeWorkerSession()
 
 bool FGeometryNodesBridgeWorkerSession::Start(const FGeometryNodesBridgeWorkerConfig& InConfig)
 {
+    check(IsInGameThread());
     Stop();
 
     Config = InConfig;
@@ -37,6 +38,10 @@ bool FGeometryNodesBridgeWorkerSession::Start(const FGeometryNodesBridgeWorkerCo
     SetState(EGeometryNodesBridgeConnectionState::Launching);
 
     const TWeakPtr<FGeometryNodesBridgeWorkerSession> WeakSession = AsShared();
+    // A TaskGraph callback posted by the pipe thread inherits its empty FAppTime.
+    // Dispatch editor work from the normal frame instead, including any render commands it enqueues.
+    CallbackTicker = FTSTicker::GetCoreTicker().AddTicker(
+        FTickerDelegate::CreateSP(AsShared(), &FGeometryNodesBridgeWorkerSession::TickCallbacks));
     StartupTask = Async(EAsyncExecution::Thread, [WeakSession]()
     {
         if (const TSharedPtr<FGeometryNodesBridgeWorkerSession> Pinned = WeakSession.Pin())
@@ -69,6 +74,8 @@ void FGeometryNodesBridgeWorkerSession::StopInternal(const bool bAllowCallbacks)
     }
 
     bStopRequested = true;
+    FTSTicker::RemoveTicker(CallbackTicker);
+    CallbackTicker.Reset();
 
     if (bAllowCallbacks && PipeClient.IsConnected())
     {
@@ -115,6 +122,10 @@ void FGeometryNodesBridgeWorkerSession::StopInternal(const bool bAllowCallbacks)
         ProcessHandle.Reset();
     }
 
+    // All producers have stopped. Do not replay a previous session's replies on restart.
+    while (PendingCallbacks.Dequeue().IsSet())
+    {
+    }
     SharedMemory.Reset();
     InstanceBakeSharedMemory.Reset();
 
@@ -350,28 +361,66 @@ void FGeometryNodesBridgeWorkerSession::ListenLoop()
             continue;
         }
 
-        const TWeakPtr<FGeometryNodesBridgeWorkerSession> WeakSession = AsShared();
-        AsyncTask(ENamedThreads::GameThread, [WeakSession, Message]()
+        SnapshotReply(Message);
+        PendingCallbacks.Enqueue([this, Message = MoveTemp(Message)]()
         {
-            if (const TSharedPtr<FGeometryNodesBridgeWorkerSession> Pinned = WeakSession.Pin())
-            {
-                Pinned->HandleMessageOnGameThread(Message);
-            }
+            HandleMessageOnGameThread(Message);
         });
     }
 
     if (!bStopRequested)
     {
-        const TWeakPtr<FGeometryNodesBridgeWorkerSession> WeakSession = AsShared();
-        AsyncTask(ENamedThreads::GameThread, [WeakSession]()
+        PendingCallbacks.Enqueue([this]()
         {
-            if (const TSharedPtr<FGeometryNodesBridgeWorkerSession> Pinned = WeakSession.Pin())
-            {
-                Pinned->EmitLog(TEXT("Blender worker pipe disconnected."));
-                Pinned->SetState(EGeometryNodesBridgeConnectionState::Error);
-            }
+            EmitLog(TEXT("Blender worker pipe disconnected."));
+            SetState(EGeometryNodesBridgeConnectionState::Error);
         });
     }
+}
+
+void FGeometryNodesBridgeWorkerSession::SnapshotReply(FGeometryNodesBridgeJsonMessage& Message) const
+{
+    // Read the slot on receipt, before waiting for the next editor tick. No UObjects are accessed here.
+    uint32 Slot = 0;
+    if (!Message.Payload.IsValid() || !Message.Payload->TryGetNumberField(TEXT("slot"), Slot))
+    {
+        return;
+    }
+
+    const double StartSeconds = FPlatformTime::Seconds();
+    if (Message.Type == EGeometryNodesBridgeMessageType::CookComplete)
+    {
+        TSharedPtr<FBridgeDecodedMesh> Mesh = MakeShared<FBridgeDecodedMesh>();
+        if (SharedMemory.ReadMesh(Slot, *Mesh))
+        {
+            GeometryNodesBridge::ParseCookedMeshMetadata(Message.Payload, Mesh->MaterialSlots, Mesh->Sections);
+            Message.Mesh = MoveTemp(Mesh);
+        }
+    }
+    else if (Message.Type == EGeometryNodesBridgeMessageType::InstanceBakeComplete)
+    {
+        TSharedPtr<FBridgeDecodedInstanceBake> Bake = MakeShared<FBridgeDecodedInstanceBake>();
+        if (InstanceBakeSharedMemory.ReadInstanceBake(Slot, *Bake))
+        {
+            Message.InstanceBake = MoveTemp(Bake);
+        }
+    }
+    Message.ReadDecodeMs = (FPlatformTime::Seconds() - StartSeconds) * 1000.0;
+}
+
+bool FGeometryNodesBridgeWorkerSession::TickCallbacks(float)
+{
+    check(IsInGameThread());
+    while (!bStopRequested)
+    {
+        TOptional<TUniqueFunction<void()>> Callback = PendingCallbacks.Dequeue();
+        if (!Callback.IsSet())
+        {
+            break;
+        }
+        Callback.GetValue()();
+    }
+    return !bStopRequested;
 }
 
 void FGeometryNodesBridgeWorkerSession::HandleMessageOnGameThread(const FGeometryNodesBridgeJsonMessage& Message)
@@ -492,14 +541,7 @@ void FGeometryNodesBridgeWorkerSession::SetState(const EGeometryNodesBridgeConne
             return;
         }
 
-        const TWeakPtr<FGeometryNodesBridgeWorkerSession> WeakSession = AsShared();
-        AsyncTask(ENamedThreads::GameThread, [WeakSession, NewState]()
-        {
-            if (const TSharedPtr<FGeometryNodesBridgeWorkerSession> Pinned = WeakSession.Pin())
-            {
-                Pinned->SetState(NewState);
-            }
-        });
+        PendingCallbacks.Enqueue([this, NewState]() { SetState(NewState); });
         return;
     }
 
@@ -521,14 +563,7 @@ void FGeometryNodesBridgeWorkerSession::EmitLog(const FString& Message)
             return;
         }
 
-        const TWeakPtr<FGeometryNodesBridgeWorkerSession> WeakSession = AsShared();
-        AsyncTask(ENamedThreads::GameThread, [WeakSession, Message]()
-        {
-            if (const TSharedPtr<FGeometryNodesBridgeWorkerSession> Pinned = WeakSession.Pin())
-            {
-                Pinned->BroadcastLogOnGameThread(Message);
-            }
-        });
+        PendingCallbacks.Enqueue([this, Message]() { BroadcastLogOnGameThread(Message); });
         return;
     }
 

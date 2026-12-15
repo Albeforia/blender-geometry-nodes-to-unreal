@@ -16,6 +16,7 @@
 #include "Engine/StaticMeshActor.h"
 #include "Factories/MaterialFactoryNew.h"
 #include "Factories/MaterialInstanceConstantFactoryNew.h"
+#include "FileHelpers.h"
 #include "GameFramework/Actor.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"

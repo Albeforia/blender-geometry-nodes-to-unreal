@@ -102,7 +102,7 @@ public:
         }
 
         FSlateStyleRegistry::UnRegisterSlateStyle(FGeometryNodesBridgeEditorStyle::Get());
-        FCoreDelegates::OnPostEngineInit.RemoveAll(this);
+        FCoreDelegates::GetOnPostEngineInit().RemoveAll(this);
         UToolMenus::UnRegisterStartupCallback(this);
         UToolMenus::UnregisterOwner(this);
 
@@ -132,7 +132,7 @@ private:
             return;
         }
 
-        FCoreDelegates::OnPostEngineInit.AddRaw(this, &FGeometryNodesBridgeEditorModule::HandlePostEngineInit);
+        FCoreDelegates::GetOnPostEngineInit().AddRaw(this, &FGeometryNodesBridgeEditorModule::HandlePostEngineInit);
     }
 
     void HandlePostEngineInit()

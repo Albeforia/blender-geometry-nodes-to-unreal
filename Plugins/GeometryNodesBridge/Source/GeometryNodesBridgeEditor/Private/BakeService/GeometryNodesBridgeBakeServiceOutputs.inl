@@ -5,27 +5,31 @@ bool FGeometryNodesBridgeBakeService::SelectBakedOutput(UGeometryNodesBridgeComp
         return false;
     }
 
-    if (AActor* BakedActor = Component->BakedActor.Get())
+    AActor* BakedActor = Component->BakedActor.Get();
+    if (BakedActor)
     {
         GEditor->SelectNone(false, true, false);
         GEditor->SelectActor(BakedActor, true, true, true, true);
-        return true;
-    }
-
-    if (UStaticMesh* BakedMesh = Component->BakedStaticMesh.LoadSynchronous())
-    {
-        TArray<UObject*> ObjectsToSync;
-        ObjectsToSync.Add(BakedMesh);
-        GEditor->SyncBrowserToObjects(ObjectsToSync);
-        return true;
     }
 
     TArray<UObject*> ObjectsToSync;
+    if (UStaticMesh* BakedMesh = Component->BakedStaticMesh.LoadSynchronous())
+    {
+        ObjectsToSync.Add(BakedMesh);
+    }
     for (const FGeometryNodesBridgeBakedPrototypeMeshReference& PrototypeReference : Component->BakedPrototypeMeshes)
     {
         if (UStaticMesh* Mesh = PrototypeReference.Mesh.LoadSynchronous())
         {
             ObjectsToSync.AddUnique(Mesh);
+        }
+    }
+
+    for (const FGeometryNodesBridgeGeneratedMaterialReference& Generated : Component->GeneratedBakeMaterials)
+    {
+        if (UMaterialInterface* Material = Generated.Material.LoadSynchronous())
+        {
+            ObjectsToSync.AddUnique(Material);
         }
     }
 
@@ -35,7 +39,7 @@ bool FGeometryNodesBridgeBakeService::SelectBakedOutput(UGeometryNodesBridgeComp
         return true;
     }
 
-    return false;
+    return BakedActor != nullptr;
 }
 
 bool FGeometryNodesBridgeBakeService::DeleteBakedOutput(UGeometryNodesBridgeComponent* Component)

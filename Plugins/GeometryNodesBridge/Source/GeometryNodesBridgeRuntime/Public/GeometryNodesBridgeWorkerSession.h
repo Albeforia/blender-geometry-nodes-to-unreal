@@ -4,6 +4,8 @@
 #include "GeometryNodesBridgePipeClient.h"
 #include "GeometryNodesBridgeSharedMemory.h"
 #include "Async/Future.h"
+#include "Containers/MpscQueue.h"
+#include "Containers/Ticker.h"
 #include "HAL/PlatformProcess.h"
 
 class FJsonObject;
@@ -54,6 +56,8 @@ private:
     bool WaitForPipeConnection();
     void CleanupFailedStartup();
     void ListenLoop();
+    void SnapshotReply(FGeometryNodesBridgeJsonMessage& Message) const;
+    bool TickCallbacks(float DeltaTime);
     void HandleMessageOnGameThread(const FGeometryNodesBridgeJsonMessage& Message);
     bool SendMessage(EGeometryNodesBridgeMessageType Type, const TSharedRef<FJsonObject>& Payload);
     void BroadcastLogOnGameThread(const FString& Message);
@@ -72,6 +76,8 @@ private:
     FGeometryNodesBridgePipeClient PipeClient;
     FGeometryNodesBridgeSharedMemoryRegion SharedMemory;
     FGeometryNodesBridgeInstanceBakeSharedMemoryRegion InstanceBakeSharedMemory;
+    TMpscQueue<TUniqueFunction<void()>> PendingCallbacks;
+    FTSTicker::FDelegateHandle CallbackTicker;
     TFuture<void> StartupTask;
     TFuture<void> ListenerTask;
     TFuture<void> SendTask;

@@ -3,7 +3,10 @@
 #include "GeometryNodesBridgeActor.h"
 #include "GeometryNodesBridgeComponent.h"
 #include "GeometryNodesBridgeSource.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "AssetRegistry/IAssetRegistry.h"
 #include "Components/SplineComponent.h"
+#include "UObject/Package.h"
 #include "Misc/AutomationTest.h"
 #include "UObject/GarbageCollection.h"
 
@@ -40,6 +43,15 @@ namespace
         bool bCharRemoved = false;
         Sanitized.TrimCharInline(TEXT('_'), &bCharRemoved);
         return Sanitized.IsEmpty() ? TEXT("BridgeAsset") : Sanitized;
+    }
+
+    bool IsDiscoverableBakeAsset(const FSoftObjectPath& Path)
+    {
+        UObject* Asset = Path.ResolveObject();
+        return IsValid(Asset)
+            && Asset->IsAsset()
+            && Asset->GetOutermost()->FindAssetInPackage() == Asset
+            && FAssetRegistryModule::GetRegistry().GetAssetByObjectPath(Path).IsValid();
     }
 
     bool UsesTargetScopedSharedPrototypeFolder(
@@ -238,6 +250,12 @@ namespace
                 {
                     ClearAutomationContext(Component);
 
+                    if (!IsDiscoverableBakeAsset(Component->BakedStaticMesh.ToSoftObjectPath()))
+                    {
+                        Fail(TEXT("Baked static mesh is missing from its package or the asset registry."));
+                        return;
+                    }
+
                     if (!Component->BakedPrototypeMeshes.IsEmpty())
                     {
                         Fail(TEXT("Static bake unexpectedly populated shared prototype meshes."));
@@ -429,6 +447,17 @@ namespace
                     {
                         Fail(TEXT("Primary instanced bake did not store any generated material references."));
                         return;
+                    }
+
+                    TArray<FString> GeneratedPaths = PrimaryPrototypeMeshPaths;
+                    GeneratedPaths.Append(PrimaryGeneratedMaterialPaths);
+                    for (const FString& Path : GeneratedPaths)
+                    {
+                        if (!IsDiscoverableBakeAsset(FSoftObjectPath(Path)))
+                        {
+                            Fail(FString::Printf(TEXT("Generated asset missing from its package or the asset registry: %s"), *Path));
+                            return;
+                        }
                     }
 
                     if (!UsesTargetScopedSharedMaterialsFolder(Primary, PrimaryGeneratedMaterialPaths))

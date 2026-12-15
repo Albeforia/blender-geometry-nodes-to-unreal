@@ -190,7 +190,56 @@ namespace
         return FLinearColor::MakeFromHSV8(Hue, Saturation, Value);
     }
 
-    UMaterial* EnsurePlaceholderParentMaterial(const FString& BakeFolderPath)
+    // Only save assets created by this bake. Existing packages and user overrides
+    // remain under the editor's normal save/checkout workflow.
+    struct FNewBridgeBakePackages
+    {
+        TArray<UPackage*> Packages;
+
+        void Add(UObject* Asset)
+        {
+            UPackage* Package = Asset->GetOutermost();
+            if (Package->HasAnyPackageFlags(PKG_NewlyCreated) && !FPackageName::DoesPackageExist(Package->GetName()))
+            {
+                Packages.AddUnique(Package);
+            }
+        }
+
+        bool Save() const
+        {
+            if (Packages.IsEmpty())
+            {
+                return true;
+            }
+
+            for (UPackage* Package : Packages)
+            {
+                if (!Package->FindAssetInPackage())
+                {
+                    UE_LOG(LogGeometryNodesBridgeBake, Error, TEXT("No registered asset in bake package '%s'."), *Package->GetName());
+                    return false;
+                }
+            }
+
+            bool bSaved = UEditorLoadingAndSavingUtils::SavePackages(Packages, /*bOnlyDirty=*/false);
+            for (UPackage* Package : Packages)
+            {
+                FString Filename;
+                if (!FPackageName::DoesPackageExist(Package->GetName(), &Filename))
+                {
+                    UE_LOG(LogGeometryNodesBridgeBake, Error, TEXT("Bake package was not written: %s"), *Package->GetName());
+                    bSaved = false;
+                }
+                else
+                {
+                    UE_LOG(LogGeometryNodesBridgeBake, Log, TEXT("Saved bake package: %s"), *Filename);
+                }
+            }
+            return bSaved;
+        }
+    };
+
+    UMaterial* EnsurePlaceholderParentMaterial(const FString& BakeFolderPath, FNewBridgeBakePackages& NewPackages)
     {
         const FString SupportFolderPath = FString::Printf(TEXT("%s/%s"), *NormalizeBakeRootPath(BakeFolderPath), PlaceholderSupportFolderName);
         if (UMaterial* ExistingMaterial = LoadAssetByPath<UMaterial>(SupportFolderPath, PlaceholderParentMaterialName))
@@ -214,27 +263,30 @@ namespace
             UMaterialEditingLibrary::CreateMaterialExpression(Material, UMaterialExpressionVectorParameter::StaticClass(), -320, 0));
         if (ColorParameter == nullptr)
         {
-            return Material;
+            return nullptr;
         }
 
         ColorParameter->ParameterName = PlaceholderParameterName;
         ColorParameter->DefaultValue = FLinearColor::White;
         UMaterialEditingLibrary::ConnectMaterialProperty(ColorParameter, FString(), MP_BaseColor);
         UMaterialEditingLibrary::LayoutMaterialExpressions(Material);
+        Material->SetUsageByFlag(MATUSAGE_InstancedStaticMeshes, true);
         UMaterialEditingLibrary::RecompileMaterial(Material);
-        Material->PostEditChange();
         Material->MarkPackageDirty();
+        NewPackages.Add(Material);
         return Material;
     }
 
     UMaterialInstanceConstant* EnsurePlaceholderMaterialInstance(
         const FString& MaterialsFolderPath,
         const FBridgeMaterialSlotDescriptor& Slot,
-        UMaterialInterface* ParentMaterial)
+        UMaterialInterface* ParentMaterial,
+        FNewBridgeBakePackages& NewPackages)
     {
         const FString AssetName = FString::Printf(TEXT("MI_%s"), *SanitizePackageSegment(Slot.SlotId));
         UMaterialInstanceConstant* Instance = LoadAssetByPath<UMaterialInstanceConstant>(MaterialsFolderPath, AssetName);
-        if (Instance == nullptr)
+        const bool bNewInstance = Instance == nullptr;
+        if (bNewInstance)
         {
             FAssetToolsModule& AssetToolsModule = FModuleManager::LoadModuleChecked<FAssetToolsModule>(TEXT("AssetTools"));
             UMaterialInstanceConstantFactoryNew* Factory = NewObject<UMaterialInstanceConstantFactoryNew>();
@@ -259,6 +311,10 @@ namespace
             MakeDeterministicPlaceholderColor(Slot.SlotId));
         Instance->PostEditChange();
         Instance->MarkPackageDirty();
+        if (bNewInstance)
+        {
+            NewPackages.Add(Instance);
+        }
         return Instance;
     }
 
@@ -426,10 +482,12 @@ namespace
         const FString& MeshAssetName,
         const FBridgeDecodedMesh& CookedMesh,
         const TArray<FBridgeMaterialSlotDescriptor>& MaterialSlots,
-        const TArray<UMaterialInterface*>& ResolvedMaterials)
+        const TArray<UMaterialInterface*>& ResolvedMaterials,
+        FNewBridgeBakePackages& NewPackages)
     {
         UStaticMesh* StaticMesh = LoadAssetByPath<UStaticMesh>(MeshesFolderPath, MeshAssetName);
-        if (StaticMesh == nullptr)
+        const bool bNewMesh = StaticMesh == nullptr;
+        if (bNewMesh)
         {
             UPackage* Package = CreatePackage(*FString::Printf(TEXT("%s/%s"), *MeshesFolderPath, *MeshAssetName));
             if (Package == nullptr)
@@ -438,7 +496,6 @@ namespace
             }
 
             StaticMesh = NewObject<UStaticMesh>(Package, *MeshAssetName, RF_Public | RF_Standalone | RF_Transactional);
-            FAssetRegistryModule::AssetCreated(StaticMesh);
         }
 
         if (StaticMesh == nullptr)
@@ -615,6 +672,13 @@ namespace
             StaticMesh->GetNumUVChannels(0),
             StaticMesh->GetNumTexCoords(0));
 
+        // AssetCreated broadcasts the current LOD, bounds and material tags immediately.
+        // Announce the mesh only after the final build has populated the render data.
+        if (bNewMesh)
+        {
+            FAssetRegistryModule::AssetCreated(StaticMesh);
+            NewPackages.Add(StaticMesh);
+        }
         StaticMesh->MarkPackageDirty();
         return StaticMesh;
     }
@@ -657,17 +721,18 @@ namespace
         return nullptr;
     }
 
-    void ResolveMaterialsForSlots(
+    bool ResolveMaterialsForSlots(
         UGeometryNodesBridgeComponent* Component,
         const TArray<FBridgeMaterialSlotDescriptor>& Slots,
-        const FString& MaterialsFolderPath,
-        UMaterialInterface* PlaceholderParent,
-        FResolvedBakeMaterials& OutResolution)
+        FNewBridgeBakePackages& NewPackages,
+        FResolvedBakeMaterials& OutResolution,
+        FString& OutError)
     {
         OutResolution.MaterialsBySlotId.Reset();
         OutResolution.GeneratedMaterials.Reset();
 
-        TSet<FString> AddedGeneratedSlotIds;
+        UMaterial* PlaceholderParent = nullptr;
+        const FString MaterialsFolderPath = BuildGeneratedMaterialsFolderPath(Component);
         for (const FBridgeMaterialSlotDescriptor& Slot : Slots)
         {
             if (Slot.SlotId.IsEmpty() || OutResolution.MaterialsBySlotId.Contains(Slot.SlotId))
@@ -681,14 +746,24 @@ namespace
                 continue;
             }
 
-            UMaterialInstanceConstant* PlaceholderInstance = EnsurePlaceholderMaterialInstance(MaterialsFolderPath, Slot, PlaceholderParent);
-            OutResolution.MaterialsBySlotId.Add(Slot.SlotId, PlaceholderInstance);
-            if (PlaceholderInstance == nullptr || AddedGeneratedSlotIds.Contains(Slot.SlotId))
+            if (!PlaceholderParent)
             {
-                continue;
+                PlaceholderParent = EnsurePlaceholderParentMaterial(BuildGeneratedMaterialsRootPath(Component), NewPackages);
+                if (!PlaceholderParent)
+                {
+                    OutError = TEXT("Failed to create the bake parent material.");
+                    return false;
+                }
             }
 
-            AddedGeneratedSlotIds.Add(Slot.SlotId);
+            UMaterialInstanceConstant* PlaceholderInstance = EnsurePlaceholderMaterialInstance(
+                MaterialsFolderPath, Slot, PlaceholderParent, NewPackages);
+            if (!PlaceholderInstance)
+            {
+                OutError = FString::Printf(TEXT("Failed to create material for slot '%s'."), *Slot.SlotId);
+                return false;
+            }
+            OutResolution.MaterialsBySlotId.Add(Slot.SlotId, PlaceholderInstance);
             FGeometryNodesBridgeGeneratedMaterialReference GeneratedReference;
             GeneratedReference.SlotId = Slot.SlotId;
             GeneratedReference.SlotName = Slot.SlotName;
@@ -696,6 +771,7 @@ namespace
             GeneratedReference.Material = PlaceholderInstance;
             OutResolution.GeneratedMaterials.Add(MoveTemp(GeneratedReference));
         }
+        return true;
     }
 
     TArray<UMaterialInterface*> BuildResolvedMaterialsForSlotList(

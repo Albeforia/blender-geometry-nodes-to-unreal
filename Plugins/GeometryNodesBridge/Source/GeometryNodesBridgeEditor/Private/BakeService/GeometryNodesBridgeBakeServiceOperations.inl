@@ -1,5 +1,6 @@
 bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponent* Component)
 {
+    check(IsInGameThread());
     if (Component == nullptr || Component->GetOwner() == nullptr)
     {
         return false;
@@ -7,7 +8,8 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
 
     const FBakedOutputSnapshot PreviousOutput = CaptureBakedOutputSnapshot(Component);
     const bool bWasShowingBakedOutput = Component->bShowingBakedOutput;
-    bool bBakedSuccessfully = false;
+    FNewBridgeBakePackages NewPackages;
+    FString MaterialError;
 
     if (Component->BakeOutputMode == EGeometryNodesBridgeBakeOutputMode::StaticMesh)
     {
@@ -17,16 +19,13 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
         }
 
         const FString BakeFolderPath = BuildBakeFolderPath(Component);
-        const FString MaterialsRootPath = BuildGeneratedMaterialsRootPath(Component);
-        const FString MaterialsFolderPath = BuildGeneratedMaterialsFolderPath(Component);
 
         FResolvedBakeMaterials ResolvedMaterialState;
-        ResolveMaterialsForSlots(
-            Component,
-            Component->LastCookedMaterialSlots,
-            MaterialsFolderPath,
-            EnsurePlaceholderParentMaterial(MaterialsRootPath),
-            ResolvedMaterialState);
+        if (!ResolveMaterialsForSlots(Component, Component->LastCookedMaterialSlots, NewPackages, ResolvedMaterialState, MaterialError))
+        {
+            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, MaterialError);
+            return false;
+        }
 
         const TArray<UMaterialInterface*> ResolvedMaterials =
             BuildResolvedMaterialsForSlotList(Component->LastCookedMaterialSlots, ResolvedMaterialState);
@@ -35,7 +34,8 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
             FString::Printf(TEXT("SM_%s"), *GetOwnerSegment(Component)),
             Component->GetLastCookedMesh(),
             Component->LastCookedMaterialSlots,
-            ResolvedMaterials);
+            ResolvedMaterials,
+            NewPackages);
         if (StaticMesh == nullptr)
         {
             Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to build a baked static mesh asset."));
@@ -56,7 +56,6 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
         Component->SetBridgeStatus(
             EGeometryNodesBridgeComponentStatus::Cooked,
             FString::Printf(TEXT("Baked static mesh output to %s."), *StaticMesh->GetPathName()));
-        bBakedSuccessfully = true;
     }
     else
     {
@@ -68,20 +67,17 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
             return false;
         }
 
-        const FString MaterialsRootPath = BuildGeneratedMaterialsRootPath(Component);
-        const FString MaterialsFolderPath = BuildGeneratedMaterialsFolderPath(Component);
         const FString SharedPrototypeMeshesFolderPath = FString::Printf(TEXT("%s/Meshes"), *BuildSharedPrototypeFolderPath(Component));
 
         TArray<FBridgeMaterialSlotDescriptor> MaterialSlots;
         GatherInstanceBakeMaterialSlots(*InstanceBake, MaterialSlots);
 
         FResolvedBakeMaterials ResolvedMaterialState;
-        ResolveMaterialsForSlots(
-            Component,
-            MaterialSlots,
-            MaterialsFolderPath,
-            EnsurePlaceholderParentMaterial(MaterialsRootPath),
-            ResolvedMaterialState);
+        if (!ResolveMaterialsForSlots(Component, MaterialSlots, NewPackages, ResolvedMaterialState, MaterialError))
+        {
+            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, MaterialError);
+            return false;
+        }
 
         TMap<int32, TArray<FTransform>> PlacementsByPrototypeIndex;
         for (const FBridgeInstanceBakePlacement& Placement : InstanceBake->Placements)
@@ -122,14 +118,17 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
                 continue;
             }
 
-            TArray<UMaterialInterface*> NullMaterials;
-            NullMaterials.SetNum(Prototype.Mesh.MaterialSlots.Num());
+            // Shared assets need a drawable default even when opened without the actor.
+            // Per-actor slot overrides belong on the HISM, never on the shared mesh.
+            TArray<UMaterialInterface*> DefaultMaterials;
+            DefaultMaterials.Init(UMaterial::GetDefaultMaterial(MD_Surface), Prototype.Mesh.MaterialSlots.Num());
             UStaticMesh* SharedMesh = BuildOrUpdateStaticMeshAsset(
                 SharedPrototypeMeshesFolderPath,
                 FString::Printf(TEXT("SMI_%s"), *SanitizePackageSegment(Prototype.PrototypeKey)),
                 Prototype.Mesh,
                 Prototype.Mesh.MaterialSlots,
-                NullMaterials);
+                DefaultMaterials,
+                NewPackages);
             if (SharedMesh == nullptr)
             {
                 if (UWorld* World = BakedActor->GetWorld())
@@ -197,12 +196,6 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
                 TEXT("Baked %d shared prototype meshes across %d instances."),
                 Component->BakedPrototypeMeshes.Num(),
                 InstanceBake->Placements.Num()));
-        bBakedSuccessfully = true;
-    }
-
-    if (!bBakedSuccessfully)
-    {
-        return false;
     }
 
     if (bWasShowingBakedOutput)
@@ -216,6 +209,12 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
     }
 
     CleanupReplacedBakedOutput(Component, PreviousOutput);
+    if (!Component->ShouldUseAutomationScratchBakeRoot() && !NewPackages.Save())
+    {
+        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error,
+            TEXT("Baked actor created, but saving generated assets failed. Check the Output Log and save the affected packages before closing."));
+        return false;
+    }
     return true;
 }
 

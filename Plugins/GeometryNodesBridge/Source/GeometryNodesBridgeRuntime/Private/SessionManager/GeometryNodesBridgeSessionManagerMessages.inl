@@ -292,9 +292,7 @@ void FGeometryNodesBridgeSessionManager::HandleSessionMessageReceived(const FGeo
             return;
         }
 
-        const double ReadDecodeStartSeconds = FPlatformTime::Seconds();
-        FBridgeDecodedMesh DecodedMesh;
-        if (!Session->GetSharedMemory().ReadMesh(static_cast<uint32>(SlotNumber), DecodedMesh))
+        if (!Message.Mesh.IsValid())
         {
             if (IsValid(PrimaryRecipient))
             {
@@ -303,8 +301,8 @@ void FGeometryNodesBridgeSessionManager::HandleSessionMessageReceived(const FGeo
             return;
         }
 
-        GeometryNodesBridge::ParseCookedMeshMetadata(Message.Payload, DecodedMesh.MaterialSlots, DecodedMesh.Sections);
-        const double ReadDecodeMs = (FPlatformTime::Seconds() - ReadDecodeStartSeconds) * 1000.0;
+        const FBridgeDecodedMesh& DecodedMesh = *Message.Mesh;
+        const double ReadDecodeMs = Message.ReadDecodeMs;
         if (!PendingRequest.CookCacheKey.IsEmpty())
         {
             FCookedTargetCache& CachedCook = CookedTargetCaches.FindOrAdd(PendingRequest.CookCacheKey);
@@ -436,28 +434,18 @@ void FGeometryNodesBridgeSessionManager::HandleSessionMessageReceived(const FGeo
         FBridgeWorkerTimingBreakdown WorkerTimings;
         ParseWorkerTimingBreakdown(Message.Payload, WorkerTimings);
 
-        double SlotNumber = 0.0;
-        if (!Message.Payload.IsValid() || !Message.Payload->TryGetNumberField(TEXT("slot"), SlotNumber))
-        {
-            Component->bPendingInstancedBake = false;
-            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("InstanceBakeComplete was missing a shared-memory slot."));
-            return;
-        }
-
-        const double ReadDecodeStartSeconds = FPlatformTime::Seconds();
-        FBridgeDecodedInstanceBake DecodedInstanceBake;
-        if (!Session->GetInstanceBakeSharedMemory().ReadInstanceBake(static_cast<uint32>(SlotNumber), DecodedInstanceBake))
+        if (!Message.InstanceBake.IsValid())
         {
             Component->bPendingInstancedBake = false;
             Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to read instanced bake data from shared memory."));
             return;
         }
-        const double ReadDecodeMs = (FPlatformTime::Seconds() - ReadDecodeStartSeconds) * 1000.0;
+        const double ReadDecodeMs = Message.ReadDecodeMs;
 
         if (!PendingRequest.CookCacheKey.IsEmpty())
         {
             FCookedTargetCache& CachedCook = CookedTargetCaches.FindOrAdd(PendingRequest.CookCacheKey);
-            CachedCook.DecodedInstanceBake = DecodedInstanceBake;
+            CachedCook.DecodedInstanceBake = *Message.InstanceBake;
         }
 
         const double BakeExecuteStartSeconds = FPlatformTime::Seconds();
