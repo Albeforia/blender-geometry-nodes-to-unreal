@@ -11,7 +11,6 @@ from contextlib import closing
 
 from .common import (
     BRIDGE_ROOT_COLLECTION_NAME,
-    MAX_GEOMETRYSET_RECURSION_DEPTH,
     SUPPORTED_OBJECT_TYPES,
     Matrix,
     Quaternion,
@@ -27,6 +26,7 @@ from .common import (
     np,
     to_float_list,
 )
+from .geometry import GeometryTraversal
 from .shared_memory import (
     BridgeInstanceBakeMaterialSlotRecord,
     BridgeInstanceBakePayloadHeader,
@@ -801,30 +801,6 @@ class BridgeWorker:
         if did_apply_value and target_object is not None:
             target_object.update_tag()
 
-    def get_cache_key(self, value):
-        try:
-            return (type(value).__name__, int(value.as_pointer()))
-        except (AttributeError, TypeError, ValueError):
-            return None
-
-    def get_mesh_cache_key(self, mesh):
-        cache_key = self.get_cache_key(mesh)
-        if cache_key is None or bpy is None or mesh is None or not isinstance(mesh, bpy.types.Mesh):
-            return cache_key
-
-        # `Object.to_mesh()` returns temporary evaluated meshes whose pointers are
-        # often recycled across different source objects. Only cache when the mesh
-        # pointer resolves back to the same registered datablock in `bpy.data`.
-        mesh_name = str(getattr(mesh, "name", "") or "").strip()
-        if not mesh_name:
-            return None
-
-        registered_mesh = bpy.data.meshes.get(mesh_name)
-        if registered_mesh is None or self.get_cache_key(registered_mesh) != cache_key:
-            return None
-
-        return cache_key
-
     def make_material_slot_id(self, slot_name: str, material_name: str, slot_index: int) -> str:
         slot_name = str(slot_name or "").strip()
         material_name = str(material_name or "").strip()
@@ -868,12 +844,7 @@ class BridgeWorker:
         self,
         mesh,
         extract_timings: dict[str, float] | None = None,
-        mesh_buffer_cache: dict | None = None,
     ):
-        cache_key = self.get_cache_key(mesh)
-        if mesh_buffer_cache is not None and cache_key is not None and cache_key in mesh_buffer_cache:
-            return mesh_buffer_cache[cache_key]
-
         prepare_start_time = time.perf_counter()
         mesh.calc_loop_triangles()
         if hasattr(mesh, "calc_normals_split"):
@@ -944,8 +915,6 @@ class BridgeWorker:
             np.ascontiguousarray(triangle_material_indices, dtype=np.int32),
             material_slots,
         )
-        if mesh_buffer_cache is not None and cache_key is not None:
-            mesh_buffer_cache[cache_key] = extracted_buffers
         return extracted_buffers
 
     def compose_transform_matrices(self, parent_transform, local_transform):
@@ -955,10 +924,7 @@ class BridgeWorker:
             return parent_transform.copy()
         return parent_transform @ local_transform
 
-    def build_preview_mesh_payload(self, extracted_buffers, cache_key, preview_mesh_cache: dict):
-        if cache_key is not None and cache_key in preview_mesh_cache:
-            return preview_mesh_cache[cache_key]
-
+    def build_preview_mesh_payload(self, extracted_buffers):
         positions, normals, uv0, triangle_material_indices, material_slots = extracted_buffers
         if positions.size == 0:
             return None
@@ -1010,15 +976,7 @@ class BridgeWorker:
             "uv0": sorted_uv0,
             "slot_ranges": slot_ranges,
         }
-        if cache_key is not None:
-            preview_mesh_cache[cache_key] = preview_mesh_payload
         return preview_mesh_payload
-
-    def make_preview_render_part(self, preview_mesh_payload, transform_matrix=None):
-        return (
-            preview_mesh_payload,
-            transform_matrix.copy() if transform_matrix is not None else None,
-        )
 
     def transform_render_buffers(self, positions, normals, uv0, transform_matrix, convert_to_unreal: bool):
         transformed_positions = np.array(positions, dtype=np.float32, copy=True)
@@ -1374,102 +1332,43 @@ class BridgeWorker:
         )
         return prototype_lookup[prototype_key]
 
-    def collect_instance_bake_entries_from_geometry(
-        self,
-        geometry,
-        depsgraph,
-        reference_cache: dict,
-        prototype_lookup: dict[str, int],
-        prototypes: list[dict[str, object]],
-        placements: list[dict[str, object]],
-        current_transform,
-        recursion_depth: int,
-    ) -> int:
-        if recursion_depth > MAX_GEOMETRYSET_RECURSION_DEPTH:
-            raise RuntimeError("Geometry Nodes instance recursion exceeded the supported depth")
-
-        true_instance_count = 0
-        mesh = getattr(geometry, "mesh", None)
-        if mesh is not None:
-            render_part = self.extract_local_render_buffers_for_mesh(mesh)
-            if render_part is not None:
-                prototype_index = self.register_instance_prototype(render_part, prototype_lookup, prototypes)
-                if prototype_index is not None:
-                    placements.append(
-                        {
-                            "prototype_index": prototype_index,
-                            "transform": self.convert_matrix_to_unreal_transform(current_transform),
-                        }
-                    )
-
-        instances_pointcloud = None
-        try:
-            instances_pointcloud = geometry.instances_pointcloud()
-        except AttributeError:
-            instances_pointcloud = None
-
-        if instances_pointcloud is None:
-            return true_instance_count
-
-        try:
-            transform_data = instances_pointcloud.attributes["instance_transform"].data
-            reference_index_data = instances_pointcloud.attributes[".reference_index"].data
-        except (AttributeError, KeyError, TypeError):
-            return true_instance_count
-
-        references = geometry.instance_references()
-        if not references:
-            return true_instance_count
-
-        for point_index in range(len(instances_pointcloud.points)):
-            reference_index = int(reference_index_data[point_index].value)
-            if reference_index < 0 or reference_index >= len(references):
-                continue
-
-            true_instance_count += 1
-            instance_transform = transform_data[point_index].value.copy()
-            combined_transform = current_transform @ instance_transform if current_transform is not None else instance_transform.copy()
-            reference_parts = self.build_local_render_parts_from_reference(
-                references[reference_index],
-                depsgraph,
-                reference_cache,
-                recursion_depth + 1,
-            )
-            for reference_part in reference_parts:
-                prototype_index = self.register_instance_prototype(reference_part, prototype_lookup, prototypes)
-                if prototype_index is None:
-                    continue
-
-                placements.append(
-                    {
-                        "prototype_index": prototype_index,
-                        "transform": self.convert_matrix_to_unreal_transform(combined_transform),
-                    }
-                )
-
-        return true_instance_count
-
     def build_instance_bake_payload_for_target(self, target_object, depsgraph):
-        evaluated_object = target_object.evaluated_get(depsgraph)
-        geometry_getter = getattr(evaluated_object, "evaluated_geometry", None)
-        if not callable(geometry_getter):
+        evaluated = target_object.evaluated_get(depsgraph)
+        traversal = GeometryTraversal(depsgraph, self.extract_local_render_buffers_for_mesh)
+        parts = traversal.collect(evaluated.evaluated_geometry())
+        # A root mesh participates in a mixed bake, but is not itself a GN instance.
+        true_instance_count = sum(local is not None for _, local in parts)
+        if not true_instance_count:
             return None, None
 
-        geometry = geometry_getter()
-        prototype_lookup: dict[str, int] = {}
-        prototypes: list[dict[str, object]] = []
-        placements: list[dict[str, object]] = []
-        true_instance_count = self.collect_instance_bake_entries_from_geometry(
-            geometry,
-            depsgraph,
-            {},
-            prototype_lookup,
-            prototypes,
-            placements,
-            target_object.matrix_world.copy(),
-            0,
-        )
-        if true_instance_count <= 0 or not prototypes or not placements:
+        prototypes = []
+        placements = []
+        prototype_lookup = {}
+        registered = {}
+        world = evaluated.matrix_world.copy()
+        for mesh_index, local in parts:
+            transform = world if local is None else world @ local
+            linear = transform.to_3x3()
+            # FTransform cannot encode shear from a rotated child under non-uniform
+            # scale. Only those placements need a transformed prototype variant.
+            shear = None if linear.is_orthogonal_axis_vectors else linear.freeze()
+            key = (mesh_index, shear)
+            if key not in registered:
+                buffers = traversal.meshes[mesh_index]
+                if shear is not None:
+                    buffers = self.transform_render_part(buffers, shear.to_4x4(), convert_to_unreal=False)
+                registered[key] = self.register_instance_prototype(buffers, prototype_lookup, prototypes)
+
+            prototype_index = registered[key]
+            if prototype_index is not None:
+                if shear is not None:
+                    transform = Matrix.Translation(transform.translation)
+                placements.append({
+                    "prototype_index": prototype_index,
+                    "transform": self.convert_matrix_to_unreal_transform(transform),
+                })
+
+        if not placements:
             return None, None
 
         return (
@@ -1660,302 +1559,37 @@ class BridgeWorker:
 
         return bytes(payload_bytes)
 
-    def build_local_render_parts_from_reference(
-        self,
-        reference,
-        depsgraph,
-        reference_cache: dict,
-        recursion_depth: int,
-        extract_timings: dict[str, float] | None = None,
-    ):
-        cache_key = self.get_cache_key(reference)
-        if cache_key is not None and cache_key in reference_cache:
-            return reference_cache[cache_key]
-
-        render_parts = []
-        if reference is not None:
-            if bpy is not None and isinstance(reference, bpy.types.Object):
-                if reference.type in SUPPORTED_OBJECT_TYPES:
-                    evaluated_reference = reference.evaluated_get(depsgraph)
-                    geometry_getter = getattr(evaluated_reference, "evaluated_geometry", None)
-                    if callable(geometry_getter):
-                        render_parts = self.build_local_render_parts_from_geometry(
-                            geometry_getter(),
-                            depsgraph,
-                            reference_cache,
-                            recursion_depth,
-                            extract_timings,
-                        )
-                    else:
-                        evaluated_mesh = evaluated_reference.to_mesh(
-                            preserve_all_data_layers=True,
-                            depsgraph=depsgraph,
-                        )
-                        if evaluated_mesh is not None:
-                            try:
-                                extracted_buffers = self.extract_local_render_buffers_for_mesh(evaluated_mesh, extract_timings)
-                                if extracted_buffers is not None:
-                                    render_parts = [extracted_buffers]
-                            finally:
-                                evaluated_reference.to_mesh_clear()
-            elif hasattr(reference, "mesh") and hasattr(reference, "instance_references"):
-                render_parts = self.build_local_render_parts_from_geometry(
-                    reference,
-                    depsgraph,
-                    reference_cache,
-                    recursion_depth,
-                    extract_timings,
-                )
-
-        if cache_key is not None:
-            reference_cache[cache_key] = render_parts
-        return render_parts
-
-    def build_preview_render_parts_from_reference(
-        self,
-        reference,
-        depsgraph,
-        reference_cache: dict,
-        mesh_buffer_cache: dict,
-        preview_mesh_cache: dict,
-        recursion_depth: int,
-        extract_timings: dict[str, float] | None = None,
-    ):
-        cache_key = self.get_cache_key(reference)
-        if cache_key is not None and cache_key in reference_cache:
-            return reference_cache[cache_key]
-
-        render_parts = []
-        if reference is not None:
-            if bpy is not None and isinstance(reference, bpy.types.Object):
-                if reference.type in SUPPORTED_OBJECT_TYPES:
-                    evaluated_reference = reference.evaluated_get(depsgraph)
-                    geometry_getter = getattr(evaluated_reference, "evaluated_geometry", None)
-                    if callable(geometry_getter):
-                        render_parts = self.build_preview_render_parts_from_geometry(
-                            geometry_getter(),
-                            depsgraph,
-                            reference_cache,
-                            mesh_buffer_cache,
-                            preview_mesh_cache,
-                            recursion_depth,
-                            extract_timings,
-                        )
-                    else:
-                        evaluated_mesh = evaluated_reference.to_mesh(
-                            preserve_all_data_layers=True,
-                            depsgraph=depsgraph,
-                        )
-                        if evaluated_mesh is not None:
-                            try:
-                                mesh_cache_key = self.get_mesh_cache_key(evaluated_mesh)
-                                extracted_buffers = self.extract_local_render_buffers_for_mesh(
-                                    evaluated_mesh,
-                                    extract_timings,
-                                    mesh_buffer_cache if mesh_cache_key is not None else None,
-                                )
-                                if extracted_buffers is not None:
-                                    preview_mesh_payload = self.build_preview_mesh_payload(
-                                        extracted_buffers,
-                                        mesh_cache_key,
-                                        preview_mesh_cache,
-                                    )
-                                    render_parts = [self.make_preview_render_part(preview_mesh_payload)]
-                            finally:
-                                evaluated_reference.to_mesh_clear()
-            elif hasattr(reference, "mesh") and hasattr(reference, "instance_references"):
-                render_parts = self.build_preview_render_parts_from_geometry(
-                    reference,
-                    depsgraph,
-                    reference_cache,
-                    mesh_buffer_cache,
-                    preview_mesh_cache,
-                    recursion_depth,
-                    extract_timings,
-                )
-
-        if cache_key is not None:
-            reference_cache[cache_key] = render_parts
-        return render_parts
-
-    def build_preview_render_parts_from_geometry(
-        self,
-        geometry,
-        depsgraph,
-        reference_cache: dict,
-        mesh_buffer_cache: dict,
-        preview_mesh_cache: dict,
-        recursion_depth: int,
-        extract_timings: dict[str, float] | None = None,
-    ):
-        if recursion_depth > MAX_GEOMETRYSET_RECURSION_DEPTH:
-            raise RuntimeError("Geometry Nodes instance recursion exceeded the supported depth")
-
-        render_parts = []
-        mesh = getattr(geometry, "mesh", None)
-        if mesh is not None:
-            mesh_cache_key = self.get_mesh_cache_key(mesh)
-            extracted_buffers = self.extract_local_render_buffers_for_mesh(
-                mesh,
-                extract_timings,
-                mesh_buffer_cache if mesh_cache_key is not None else None,
-            )
-            if extracted_buffers is not None:
-                preview_mesh_payload = self.build_preview_mesh_payload(
-                    extracted_buffers,
-                    mesh_cache_key,
-                    preview_mesh_cache,
-                )
-                render_parts.append(self.make_preview_render_part(preview_mesh_payload))
-
-        instances_pointcloud = None
-        try:
-            instances_pointcloud = geometry.instances_pointcloud()
-        except AttributeError:
-            instances_pointcloud = None
-
-        if instances_pointcloud is None:
-            return render_parts
-
-        try:
-            transform_data = instances_pointcloud.attributes["instance_transform"].data
-            reference_index_data = instances_pointcloud.attributes[".reference_index"].data
-        except (AttributeError, KeyError, TypeError):
-            return render_parts
-
-        references = geometry.instance_references()
-        if not references:
-            return render_parts
-
-        for point_index in range(len(instances_pointcloud.points)):
-            reference_index = int(reference_index_data[point_index].value)
-            if reference_index < 0 or reference_index >= len(references):
-                continue
-
-            instance_transform = transform_data[point_index].value.copy()
-            reference_parts = self.build_preview_render_parts_from_reference(
-                references[reference_index],
-                depsgraph,
-                reference_cache,
-                mesh_buffer_cache,
-                preview_mesh_cache,
-                recursion_depth + 1,
-                extract_timings,
-            )
-            for reference_part in reference_parts:
-                render_parts.append(
-                    (
-                        reference_part[0],
-                        self.compose_transform_matrices(instance_transform, reference_part[1]),
-                    )
-                )
-
-        return render_parts
-
-    def build_local_render_parts_from_geometry(
-        self,
-        geometry,
-        depsgraph,
-        reference_cache: dict,
-        recursion_depth: int,
-        extract_timings: dict[str, float] | None = None,
-    ):
-        if recursion_depth > MAX_GEOMETRYSET_RECURSION_DEPTH:
-            raise RuntimeError("Geometry Nodes instance recursion exceeded the supported depth")
-
-        render_parts = []
-        mesh = getattr(geometry, "mesh", None)
-        if mesh is not None:
-            extracted_buffers = self.extract_local_render_buffers_for_mesh(mesh, extract_timings)
-            if extracted_buffers is not None:
-                render_parts.append(extracted_buffers)
-
-        instances_pointcloud = None
-        try:
-            instances_pointcloud = geometry.instances_pointcloud()
-        except AttributeError:
-            instances_pointcloud = None
-
-        if instances_pointcloud is None:
-            return render_parts
-
-        try:
-            transform_data = instances_pointcloud.attributes["instance_transform"].data
-            reference_index_data = instances_pointcloud.attributes[".reference_index"].data
-        except (AttributeError, KeyError, TypeError):
-            return render_parts
-
-        references = geometry.instance_references()
-        if not references:
-            return render_parts
-
-        for point_index in range(len(instances_pointcloud.points)):
-            reference_index = int(reference_index_data[point_index].value)
-            if reference_index < 0 or reference_index >= len(references):
-                continue
-
-            instance_transform = transform_data[point_index].value.copy()
-            reference_parts = self.build_local_render_parts_from_reference(
-                references[reference_index],
-                depsgraph,
-                reference_cache,
-                recursion_depth + 1,
-                extract_timings,
-            )
-            for reference_part in reference_parts:
-                render_parts.append(
-                    self.transform_render_part(
-                        reference_part,
-                        instance_transform,
-                        convert_to_unreal=False,
-                        extract_timings=extract_timings,
-                    )
-                )
-
-        return render_parts
-
     def extract_render_buffers_for_geometry_nodes_target(self, target_object, depsgraph):
         extract_timings = make_extract_timing_breakdown()
-
         geometry_access_start_time = time.perf_counter()
-        evaluated_object = target_object.evaluated_get(depsgraph)
-        geometry_getter = getattr(evaluated_object, "evaluated_geometry", None)
-        if not callable(geometry_getter):
-            return None, None, extract_timings
-
-        geometry = geometry_getter()
-        instance_count = 0
-        try:
-            instances_pointcloud = geometry.instances_pointcloud()
-            if instances_pointcloud is not None:
-                instance_count = len(instances_pointcloud.points)
-        except AttributeError:
-            instance_count = 0
-        geometry_access_end_time = time.perf_counter()
-        extract_timings["geometry_access_ms"] += elapsed_ms(geometry_access_start_time, geometry_access_end_time)
+        evaluated = target_object.evaluated_get(depsgraph)
+        geometry = evaluated.evaluated_geometry()
+        extract_timings["geometry_access_ms"] = elapsed_ms(geometry_access_start_time)
 
         build_parts_start_time = time.perf_counter()
-        local_render_parts = self.build_preview_render_parts_from_geometry(geometry, depsgraph, {}, {}, {}, 0, extract_timings)
-        build_parts_end_time = time.perf_counter()
-        extract_timings["build_parts_ms"] += elapsed_ms(build_parts_start_time, build_parts_end_time)
-        if not local_render_parts:
+        traversal = GeometryTraversal(
+            depsgraph, lambda mesh: self.extract_local_render_buffers_for_mesh(mesh, extract_timings)
+        )
+        parts = traversal.collect(geometry)
+        meshes = [self.build_preview_mesh_payload(buffers) for buffers in traversal.meshes]
+        extract_timings["build_parts_ms"] = elapsed_ms(build_parts_start_time)
+        if not parts:
             return None, None, extract_timings
 
-        world_matrix = target_object.matrix_world.copy()
         merged_buffers = self.merge_preview_render_parts(
-            local_render_parts,
-            world_matrix,
+            ((meshes[index], local) for index, local in parts),
+            evaluated.matrix_world.copy(),
             convert_to_unreal=True,
             extract_timings=extract_timings,
         )
         if merged_buffers is None:
             return None, None, extract_timings
 
-        cooked_target_label = target_object.name
-        if instance_count > 0:
-            cooked_target_label = f"{target_object.name} ({instance_count} GN instances)"
-
-        return merged_buffers, cooked_target_label, extract_timings
+        instance_count = sum(local is not None for _, local in parts)
+        label = target_object.name
+        if instance_count:
+            label += f" ({instance_count} GN instances)"
+        return merged_buffers, label, extract_timings
 
     def extract_render_buffers_for_object(self, target_object, depsgraph):
         extract_timings = make_extract_timing_breakdown()
