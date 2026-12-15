@@ -124,7 +124,7 @@ private:
     void TrackComponentState(UGeometryNodesBridgeComponent* Component);
 
     FString MakeRequestId();
-    FString ResolveWorkerScriptPath(FString& OutResolutionNote) const;
+    FString ResolveWorkerScriptPath(FString& OutError) const;
 
 private:
     TSharedPtr<FGeometryNodesBridgeWorkerSession> Session;

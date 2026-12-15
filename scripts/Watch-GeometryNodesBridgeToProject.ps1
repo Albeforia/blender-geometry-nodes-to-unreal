@@ -1,6 +1,6 @@
 param(
-    [string]$SourcePlugin = "C:\Users\Lassiter\Documents\GitHub\blender-geometry-nodes-to-unreal\Plugins\GeometryNodesBridge",
-    [string]$TargetPlugin = "C:\Users\Lassiter\Documents\Unreal Projects\blender_unreal\Plugins\GeometryNodesBridge",
+    [string]$SourcePlugin = (Join-Path $PSScriptRoot "..\Plugins\GeometryNodesBridge"),
+    [Parameter(Mandatory = $true)][string]$TargetPlugin,
     [int]$DebounceMilliseconds = 600
 )
 
@@ -25,11 +25,17 @@ Write-Host "Source: $resolvedSource"
 Write-Host "Target: $resolvedTarget"
 Write-Host "Press Ctrl+C to stop."
 
-$watcher = New-Object System.IO.FileSystemWatcher
-$watcher.Path = $resolvedSource
-$watcher.IncludeSubdirectories = $true
-$watcher.NotifyFilter = [System.IO.NotifyFilters]'FileName, DirectoryName, LastWrite, Size, CreationTime'
-$watcher.EnableRaisingEvents = $true
+$sourceWorker = Join-Path (Split-Path -Parent $resolvedSource) "GeometryNodesBridgeWorker"
+$watchers = foreach ($directory in @($resolvedSource, $sourceWorker)) {
+    if (Test-Path -LiteralPath $directory -PathType Container) {
+        $watcher = New-Object System.IO.FileSystemWatcher
+        $watcher.Path = $directory
+        $watcher.IncludeSubdirectories = $true
+        $watcher.NotifyFilter = [System.IO.NotifyFilters]'FileName, DirectoryName, LastWrite, Size, CreationTime'
+        $watcher.EnableRaisingEvents = $true
+        $watcher
+    }
+}
 
 $script:pendingSync = $false
 $script:lastEventUtc = [DateTime]::MinValue
@@ -44,12 +50,11 @@ $onChange = {
     $script:pendingSync = $true
 }
 
-$registrations = @(
-    (Register-ObjectEvent -InputObject $watcher -EventName Changed -Action $onChange),
-    (Register-ObjectEvent -InputObject $watcher -EventName Created -Action $onChange),
-    (Register-ObjectEvent -InputObject $watcher -EventName Deleted -Action $onChange),
-    (Register-ObjectEvent -InputObject $watcher -EventName Renamed -Action $onChange)
-)
+$registrations = foreach ($watcher in $watchers) {
+    foreach ($eventName in "Changed", "Created", "Deleted", "Renamed") {
+        Register-ObjectEvent -InputObject $watcher -EventName $eventName -Action $onChange
+    }
+}
 
 try {
     & $syncScript -SourcePlugin $resolvedSource -TargetPlugin $resolvedTarget
@@ -78,6 +83,8 @@ finally {
         Remove-Job -Id $registration.Id -Force -ErrorAction SilentlyContinue
     }
 
-    $watcher.EnableRaisingEvents = $false
-    $watcher.Dispose()
+    foreach ($watcher in $watchers) {
+        $watcher.EnableRaisingEvents = $false
+        $watcher.Dispose()
+    }
 }

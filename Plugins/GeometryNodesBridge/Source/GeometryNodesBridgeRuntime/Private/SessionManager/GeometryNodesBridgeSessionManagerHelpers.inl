@@ -510,114 +510,145 @@ namespace
         return true;
     }
 
-    bool NormalizeExecutableCandidate(FString& InOutPath)
+    FString ResolveBridgeFile(const FString& Path, const TCHAR* DefaultFilename)
     {
-        InOutPath = InOutPath.TrimStartAndEnd();
-        if (InOutPath.IsEmpty())
+        const FString ProjectDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
+        FString FullPath = FPaths::ConvertRelativePathToFull(ProjectDir, Path);
+        if (FPaths::DirectoryExists(FullPath))
         {
-            return false;
+            FullPath = FPaths::Combine(FullPath, DefaultFilename);
         }
-
-        FPaths::NormalizeFilename(InOutPath);
-        if (FPaths::DirectoryExists(InOutPath))
-        {
-            InOutPath = FPaths::Combine(InOutPath, TEXT("blender.exe"));
-        }
-
-        return IFileManager::Get().FileExists(*InOutPath);
+        return FullPath;
     }
 
-    TArray<int32> ParseVersionKey(const FString& DirectoryName)
+#if PLATFORM_WINDOWS
+    // GetFileVersion packs major, minor, patch and revision into four 16-bit words.
+    constexpr uint64 MinimumBlenderVersion = (5ull << 48) | (2ull << 32);
+
+    void AddSteamLibraries(const FString& SteamRoot, TArray<FString>& Libraries)
     {
-        FString VersionText = DirectoryName;
-        VersionText.RemoveFromStart(TEXT("Blender "));
+        Libraries.AddUnique(SteamRoot);
 
-        TArray<FString> Parts;
-        VersionText.ParseIntoArray(Parts, TEXT("."), true);
-
-        TArray<int32> VersionParts;
-        VersionParts.Reserve(Parts.Num());
-        for (const FString& Part : Parts)
+        // Steam stores secondary library roots as quoted, escaped "path" entries.
+        TArray<FString> Lines;
+        const FString LibraryFile = SteamRoot / TEXT("steamapps/libraryfolders.vdf");
+        if (!FPaths::FileExists(LibraryFile) || !FFileHelper::LoadFileToStringArray(Lines, *LibraryFile))
         {
-            VersionParts.Add(FCString::Atoi(*Part));
+            return;
         }
 
-        return VersionParts;
-    }
-
-    bool IsVersionKeyGreater(const TArray<int32>& Left, const TArray<int32>& Right)
-    {
-        const int32 MaxCount = FMath::Max(Left.Num(), Right.Num());
-        for (int32 Index = 0; Index < MaxCount; ++Index)
+        for (const FString& Line : Lines)
         {
-            const int32 LeftValue = Left.IsValidIndex(Index) ? Left[Index] : 0;
-            const int32 RightValue = Right.IsValidIndex(Index) ? Right[Index] : 0;
-            if (LeftValue != RightValue)
+            const TCHAR* Cursor = *Line;
+            FString Key;
+            FString Library;
+            if (FParse::Token(Cursor, Key, false) && Key == TEXT("path") && FParse::Token(Cursor, Library, false))
             {
-                return LeftValue > RightValue;
+                Library.ReplaceInline(TEXT("\\\\"), TEXT("\\"));
+                FPaths::NormalizeDirectoryName(Library);
+                if (!Library.IsEmpty() && !FPaths::IsRelative(Library))
+                {
+                    Libraries.AddUnique(Library);
+                }
             }
         }
-
-        return false;
     }
 
     FString FindDefaultBlenderExecutable()
     {
-        const FString BaseDirectory = TEXT("C:/Program Files/Blender Foundation");
-        if (!IFileManager::Get().DirectoryExists(*BaseDirectory))
+        TArray<FString> SteamRoots;
+        FString SteamPath;
+        if (FWindowsPlatformMisc::QueryRegKey(HKEY_CURRENT_USER, TEXT("Software\\Valve\\Steam"), TEXT("SteamPath"), SteamPath))
         {
-            return FString();
+            SteamRoots.Add(SteamPath);
+        }
+        if (FWindowsPlatformMisc::QueryRegKey(HKEY_LOCAL_MACHINE, TEXT("Software\\Valve\\Steam"), TEXT("InstallPath"), SteamPath))
+        {
+            SteamRoots.Add(SteamPath);
+        }
+        const FString ProgramFilesX86 = FPlatformMisc::GetEnvironmentVariable(TEXT("ProgramFiles(x86)"));
+        if (!ProgramFilesX86.IsEmpty())
+        {
+            SteamRoots.Add(ProgramFilesX86 / TEXT("Steam"));
         }
 
-        TArray<FString> CandidateDirectories;
-        IFileManager::Get().FindFiles(CandidateDirectories, *(BaseDirectory / TEXT("Blender *")), false, true);
-
-        FString BestExecutablePath;
-        TArray<int32> BestVersionKey;
-        for (const FString& DirectoryName : CandidateDirectories)
+        TArray<FString> Libraries;
+        for (FString& Root : SteamRoots)
         {
-            FString CandidatePath = FPaths::Combine(BaseDirectory, DirectoryName, TEXT("blender.exe"));
-            if (!IFileManager::Get().FileExists(*CandidatePath))
+            FPaths::NormalizeDirectoryName(Root);
+            if (!Root.IsEmpty() && !FPaths::IsRelative(Root) && !Libraries.Contains(Root))
             {
-                continue;
-            }
-
-            const TArray<int32> CandidateVersionKey = ParseVersionKey(DirectoryName);
-            if (BestExecutablePath.IsEmpty() || IsVersionKeyGreater(CandidateVersionKey, BestVersionKey))
-            {
-                BestExecutablePath = MoveTemp(CandidatePath);
-                BestVersionKey = CandidateVersionKey;
+                AddSteamLibraries(Root, Libraries);
             }
         }
 
-        return BestExecutablePath;
+        TArray<FString> Candidates;
+        for (const FString& Library : Libraries)
+        {
+            Candidates.Add(Library / TEXT("steamapps/common/Blender/blender.exe"));
+        }
+
+        const FString ProgramFiles = FPlatformMisc::GetEnvironmentVariable(TEXT("ProgramFiles"));
+        if (!ProgramFiles.IsEmpty())
+        {
+            const FString Base = ProgramFiles / TEXT("Blender Foundation");
+            TArray<FString> Directories;
+            IFileManager::Get().FindFiles(Directories, *(Base / TEXT("Blender *")), false, true);
+            for (const FString& Directory : Directories)
+            {
+                Candidates.Add(FPaths::Combine(Base, Directory, TEXT("blender.exe")));
+            }
+        }
+
+        FString BestPath;
+        uint64 BestVersion = 0;
+        for (const FString& Candidate : Candidates)
+        {
+            if (FPaths::FileExists(Candidate))
+            {
+                const uint64 Version = FWindowsPlatformMisc::GetFileVersion(Candidate);
+                if (Version >= MinimumBlenderVersion && Version > BestVersion)
+                {
+                    BestVersion = Version;
+                    BestPath = Candidate;
+                }
+            }
+        }
+        return BestPath;
     }
+#endif
 
-    FString ResolveBlenderExecutablePath(UGeometryNodesBridgeSettings* Settings, FString& OutResolutionNote)
+    FString ResolveBlenderExecutablePath(const UGeometryNodesBridgeSettings* Settings, FString& OutError)
     {
-        OutResolutionNote.Reset();
-
-        FString ConfiguredPath = Settings != nullptr ? Settings->BlenderExecutablePath.FilePath : FString();
-        if (NormalizeExecutableCandidate(ConfiguredPath))
+        OutError.Reset();
+        const FString Override = Settings->BlenderExecutablePath.FilePath.TrimStartAndEnd();
+        if (!Override.IsEmpty())
         {
-            return ConfiguredPath;
-        }
-
-        const FString AutoDetectedPath = FindDefaultBlenderExecutable();
-        if (!AutoDetectedPath.IsEmpty())
-        {
-            OutResolutionNote = FString::Printf(TEXT("Auto-detected Blender executable: %s"), *AutoDetectedPath);
-
-            if (Settings != nullptr)
+            const FString Path = ResolveBridgeFile(Override, TEXT("blender.exe"));
+            if (!FPaths::FileExists(Path))
             {
-                Settings->BlenderExecutablePath.FilePath = AutoDetectedPath;
-                Settings->SaveConfig();
+                OutError = FString::Printf(TEXT("Blender Executable Path does not exist: %s. Clear it to auto-detect Blender."), *Path);
+                return FString();
             }
-
-            return AutoDetectedPath;
+#if PLATFORM_WINDOWS
+            const uint64 Version = FWindowsPlatformMisc::GetFileVersion(Path);
+            if (Version != 0 && Version < MinimumBlenderVersion)
+            {
+                OutError = FString::Printf(TEXT("Blender 5.2 or newer is required. Check Blender Executable Path: %s"), *Path);
+                return FString();
+            }
+#endif
+            return Path;
         }
 
-        OutResolutionNote = TEXT("Blender executable path is not configured, and no default Blender install was found.");
+#if PLATFORM_WINDOWS
+        const FString Detected = FindDefaultBlenderExecutable();
+        if (!Detected.IsEmpty())
+        {
+            return Detected;
+        }
+#endif
+        OutError = TEXT("Blender 5.2+ was not found in Steam libraries or Blender Foundation installations. Set Blender Executable Path in Geometry Nodes Bridge settings.");
         return FString();
     }
 

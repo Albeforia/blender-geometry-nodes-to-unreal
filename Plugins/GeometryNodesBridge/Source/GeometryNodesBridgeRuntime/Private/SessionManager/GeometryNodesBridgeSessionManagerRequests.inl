@@ -674,42 +674,46 @@ FString FGeometryNodesBridgeSessionManager::MakeRequestId()
     return FString::Printf(TEXT("Request_%llu"), NextRequestId++);
 }
 
-FString FGeometryNodesBridgeSessionManager::ResolveWorkerScriptPath(FString& OutResolutionNote) const
+FString FGeometryNodesBridgeSessionManager::ResolveWorkerScriptPath(FString& OutError) const
 {
-    OutResolutionNote.Reset();
-
-    FString ConfiguredPath;
-    if (const UGeometryNodesBridgeSettings* Settings = GetDefault<UGeometryNodesBridgeSettings>())
+    OutError.Reset();
+    const TCHAR* ScriptName = TEXT("geometry_nodes_bridge_server.py");
+    const FString Override = GetDefault<UGeometryNodesBridgeSettings>()->WorkerScriptPath.FilePath.TrimStartAndEnd();
+    if (!Override.IsEmpty())
     {
-        ConfiguredPath = Settings->WorkerScriptPath.FilePath;
-    }
-
-    ConfiguredPath = ConfiguredPath.TrimStartAndEnd();
-    if (ConfiguredPath.IsEmpty())
-    {
-        OutResolutionNote = TEXT("Bridge Worker Script Path is not configured.");
+        const FString Path = ResolveBridgeFile(Override, ScriptName);
+        if (FPaths::FileExists(Path))
+        {
+            return Path;
+        }
+        OutError = FString::Printf(TEXT("Bridge Worker Script Path does not exist: %s. Clear it to use the bundled worker."), *Path);
         return FString();
     }
 
-    if (FPaths::IsRelative(ConfiguredPath))
+    const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("GeometryNodesBridge"));
+    if (!Plugin.IsValid())
     {
-        ConfiguredPath = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), ConfiguredPath);
+        OutError = TEXT("Cannot locate the GeometryNodesBridge plugin directory.");
+        return FString();
     }
 
-    FPaths::NormalizeFilename(ConfiguredPath);
-    if (FPaths::DirectoryExists(ConfiguredPath))
+    const FString Base = FPaths::ConvertRelativePathToFull(Plugin->GetBaseDir());
+    const FString WorkerDirs[] = {
+        Base / TEXT("Resources/GeometryNodesBridgeWorker"),
+        Base / TEXT("GeometryNodesBridgeWorker"),
+        FPaths::GetPath(Base) / TEXT("GeometryNodesBridgeWorker")
+    };
+    for (const FString& WorkerDir : WorkerDirs)
     {
-        ConfiguredPath = FPaths::Combine(ConfiguredPath, TEXT("geometry_nodes_bridge_server.py"));
-        FPaths::NormalizeFilename(ConfiguredPath);
+        const FString Script = FPaths::Combine(WorkerDir, ScriptName);
+        if (FPaths::FileExists(Script) && FPaths::FileExists(WorkerDir / TEXT("geometry_nodes_bridge_worker/worker.py")))
+        {
+            return Script;
+        }
     }
 
-    if (IFileManager::Get().FileExists(*ConfiguredPath))
-    {
-        return ConfiguredPath;
-    }
-
-    OutResolutionNote = FString::Printf(
-        TEXT("Configured Bridge Worker Script Path does not exist: %s"),
-        *ConfiguredPath);
+    OutError = FString::Printf(
+        TEXT("Worker missing or incomplete. Copy GeometryNodesBridgeWorker beside %s or set Bridge Worker Script Path in Geometry Nodes Bridge settings."),
+        *Base);
     return FString();
 }

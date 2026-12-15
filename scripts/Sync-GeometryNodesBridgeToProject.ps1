@@ -1,22 +1,23 @@
 param(
-    [string]$SourcePlugin = "C:\Users\Lassiter\Documents\GitHub\blender-geometry-nodes-to-unreal\Plugins\GeometryNodesBridge",
-    [string]$TargetPlugin = "C:\Users\Lassiter\Documents\Unreal Projects\blender_unreal\Plugins\GeometryNodesBridge",
+    [string]$SourcePlugin = (Join-Path $PSScriptRoot "..\Plugins\GeometryNodesBridge"),
+    [Parameter(Mandatory = $true)][string]$TargetPlugin,
     [switch]$PreserveGeneratedArtifacts,
     [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
 
-if (-not (Test-Path -LiteralPath $SourcePlugin)) {
-    throw "Source plugin path does not exist: $SourcePlugin"
-}
-
-if (-not (Test-Path -LiteralPath $TargetPlugin)) {
-    New-Item -ItemType Directory -Path $TargetPlugin -Force | Out-Null
-}
-
 $sourceResolved = (Resolve-Path -LiteralPath $SourcePlugin).Path
-$targetResolved = (Resolve-Path -LiteralPath $TargetPlugin).Path
+$targetResolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetPlugin).TrimEnd('\', '/')
+if (-not (Test-Path -LiteralPath (Join-Path $sourceResolved "GeometryNodesBridge.uplugin") -PathType Leaf)) {
+    throw "No GeometryNodesBridge.uplugin in $sourceResolved"
+}
+if ((Split-Path -Leaf $targetResolved) -ne "GeometryNodesBridge" -or $sourceResolved -eq $targetResolved) {
+    throw "TargetPlugin must point to a separate GeometryNodesBridge directory."
+}
+
+$sourceWorker = Join-Path (Split-Path -Parent $sourceResolved) "GeometryNodesBridgeWorker"
+$targetWorker = Join-Path (Split-Path -Parent $targetResolved) "GeometryNodesBridgeWorker"
 
 Write-Host "Syncing GeometryNodesBridge plugin..."
 Write-Host "Source: $sourceResolved"
@@ -54,7 +55,7 @@ else {
     }
 }
 
-if (-not $PreserveGeneratedArtifacts) {
+if (-not $PreserveGeneratedArtifacts -and (Test-Path -LiteralPath $targetResolved)) {
     $pycFiles = Get-ChildItem -LiteralPath $targetResolved -Recurse -File -Filter "*.pyc" -ErrorAction SilentlyContinue
     foreach ($pycFile in $pycFiles) {
         if ($DryRun) {
@@ -100,4 +101,16 @@ if ($exitCode -ge 8) {
     throw "Robocopy failed with exit code $exitCode"
 }
 
-Write-Host "Sync complete. Robocopy exit code: $exitCode"
+# Keep the separately licensed worker beside the Unreal plugin. Never mirror-delete a sibling.
+if (Test-Path -LiteralPath (Join-Path $sourceWorker "geometry_nodes_bridge_server.py")) {
+    $workerArgs = @($sourceWorker, $targetWorker, "/E", "/R:1", "/W:1", "/NP", "/XD", "__pycache__", "/XF", "*.pyc")
+    if ($DryRun) {
+        $workerArgs += "/L"
+    }
+    & robocopy @workerArgs | Out-Host
+    if ($LASTEXITCODE -ge 8) {
+        throw "Worker copy failed with exit code $LASTEXITCODE"
+    }
+}
+
+Write-Host "Sync complete."

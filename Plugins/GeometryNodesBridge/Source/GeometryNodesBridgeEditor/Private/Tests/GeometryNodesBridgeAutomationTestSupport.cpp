@@ -1002,13 +1002,14 @@ namespace GeometryNodesBridgeAutomation
             return FString();
         }
 
-        const FString FixtureRoot = FPaths::ConvertRelativePathToFull(Settings->AutomationFixtureRootDirectory.Path);
-        if (FixtureRoot.IsEmpty())
+        const FString ConfiguredRoot = Settings->AutomationFixtureRootDirectory.Path.TrimStartAndEnd();
+        if (ConfiguredRoot.IsEmpty())
         {
-            OutError = TEXT("Automation Fixture Root Directory is empty.");
+            OutError = TEXT("Set Automation Fixture Root Directory in Geometry Nodes Bridge settings before running fixture tests.");
             return FString();
         }
 
+        const FString FixtureRoot = FPaths::ConvertRelativePathToFull(FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()), ConfiguredRoot);
         const FString BlendFilePath = FPaths::Combine(FixtureRoot, RelativeBlendFile);
         if (!FPaths::FileExists(BlendFilePath))
         {

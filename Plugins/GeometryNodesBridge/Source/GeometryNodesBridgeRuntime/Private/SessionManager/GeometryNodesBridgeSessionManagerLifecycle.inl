@@ -1,36 +1,26 @@
 void FGeometryNodesBridgeSessionManager::StartSessionInternal()
 {
-    UGeometryNodesBridgeSettings* Settings = GetMutableDefault<UGeometryNodesBridgeSettings>();
-    FString WorkerScriptResolutionNote;
-    const FString WorkerScriptPath = ResolveWorkerScriptPath(WorkerScriptResolutionNote);
-    if (WorkerScriptPath.IsEmpty())
-    {
-        LastSessionMessage = WorkerScriptResolutionNote.IsEmpty()
-            ? TEXT("Could not resolve Blender bridge worker script path.")
-            : WorkerScriptResolutionNote;
-        SessionState = EGeometryNodesBridgeConnectionState::Error;
-        RefreshAllComponentConnectionStates();
-        return;
-    }
-
-    FString BlenderExecutableResolutionNote;
-    const FString BlenderExecutablePath = ResolveBlenderExecutablePath(Settings, BlenderExecutableResolutionNote);
-    if (BlenderExecutablePath.IsEmpty())
-    {
-        LastSessionMessage = BlenderExecutableResolutionNote.IsEmpty()
-            ? TEXT("Blender executable path is not configured.")
-            : BlenderExecutableResolutionNote;
-        SessionState = EGeometryNodesBridgeConnectionState::Error;
-        RefreshAllComponentConnectionStates();
-        return;
-    }
-
+    const UGeometryNodesBridgeSettings* Settings = GetDefault<UGeometryNodesBridgeSettings>();
     FGeometryNodesBridgeWorkerConfig Config;
-    Config.BlenderExecutablePath = BlenderExecutablePath;
-    Config.WorkerScriptPath = WorkerScriptPath;
-    Config.SharedMemoryBytes = Settings != nullptr
-        ? static_cast<uint64>(FMath::Max<int64>(Settings->SharedMemoryBytes, static_cast<int64>(GeometryNodesBridge::DefaultSharedMemoryBytes)))
-        : GeometryNodesBridge::DefaultSharedMemoryBytes;
+    FString Error;
+    Config.WorkerScriptPath = ResolveWorkerScriptPath(Error);
+    if (!Config.WorkerScriptPath.IsEmpty())
+    {
+        Config.BlenderExecutablePath = ResolveBlenderExecutablePath(Settings, Error);
+    }
+    if (Config.WorkerScriptPath.IsEmpty() || Config.BlenderExecutablePath.IsEmpty())
+    {
+        LastSessionMessage = Error;
+        UE_LOG(LogGeometryNodesBridge, Error, TEXT("%s"), *Error);
+        SessionState = EGeometryNodesBridgeConnectionState::Error;
+        RefreshAllComponentConnectionStates();
+        return;
+    }
+
+    UE_LOG(LogGeometryNodesBridge, Log, TEXT("Blender executable: %s"), *Config.BlenderExecutablePath);
+    UE_LOG(LogGeometryNodesBridge, Log, TEXT("Bridge worker: %s"), *Config.WorkerScriptPath);
+    Config.SharedMemoryBytes = static_cast<uint64>(
+        FMath::Max<int64>(Settings->SharedMemoryBytes, static_cast<int64>(GeometryNodesBridge::DefaultSharedMemoryBytes)));
 
     Session = MakeShared<FGeometryNodesBridgeWorkerSession>();
     Session->OnStateChanged.AddRaw(this, &FGeometryNodesBridgeSessionManager::HandleSessionStateChanged);
@@ -49,9 +39,7 @@ void FGeometryNodesBridgeSessionManager::StartSessionInternal()
     }
 
     SessionState = EGeometryNodesBridgeConnectionState::Launching;
-    LastSessionMessage = BlenderExecutableResolutionNote.IsEmpty()
-        ? TEXT("Launching global Blender session.")
-        : BlenderExecutableResolutionNote;
+    LastSessionMessage = TEXT("Launching global Blender session.");
     RefreshAllComponentConnectionStates();
 }
 

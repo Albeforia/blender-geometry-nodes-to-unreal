@@ -1,9 +1,9 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$PassLabel,
-    [string]$RepoRoot = "C:\Users\Lassiter\Documents\GitHub\blender-geometry-nodes-to-unreal",
-    [string]$ProjectRoot = "C:\Users\Lassiter\Documents\Unreal Projects\blender_unreal",
-    [string]$EngineRoot = "C:\Program Files\Epic Games\UE_5.7",
+    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
+    [Parameter(Mandatory = $true)][string]$ProjectRoot,
+    [Parameter(Mandatory = $true)][string]$EngineRoot,
     [int]$AutomationTimeoutMinutes = 20,
     [switch]$SkipSync,
     [switch]$SkipBuild
@@ -122,7 +122,7 @@ function ConvertTo-QuotedProcessArgument {
 function Get-EffectiveUnrealLogPath {
     param(
         [string]$PreferredPath,
-        [string]$ProjectRootPath,
+        [string]$ProjectFile,
         [datetime]$RunStartedAt
     )
 
@@ -133,7 +133,8 @@ function Get-EffectiveUnrealLogPath {
         }
     }
 
-    $fallbackPath = Join-Path $ProjectRootPath "Saved\Logs\blender_unreal.log"
+    $ProjectRootPath = Split-Path -Parent $ProjectFile
+    $fallbackPath = Join-Path $ProjectRootPath "Saved\Logs\$([IO.Path]::GetFileNameWithoutExtension($ProjectFile)).log"
     if (Test-Path -LiteralPath $fallbackPath) {
         $fallbackItem = Get-Item -LiteralPath $fallbackPath
         if ($fallbackItem.LastWriteTime -ge $RunStartedAt) {
@@ -195,7 +196,7 @@ function Invoke-UnrealAutomationScenario {
     $automationTestName = Get-ScenarioAutomationTestName -Scenario $Scenario
     $execCmds = "Automation RunTests $automationTestName"
     $projectRoot = Split-Path -Parent $ProjectFile
-    $projectLogPath = Join-Path $projectRoot "Saved\Logs\blender_unreal.log"
+    $projectLogPath = Join-Path $projectRoot "Saved\Logs\$([IO.Path]::GetFileNameWithoutExtension($ProjectFile)).log"
     $completionMarker = "LogAutomationController: Display: Test Completed. Result={Success} Name={$($Scenario.display_name)} Path={$automationTestName}"
     $queueEmptyMarker = "LogAutomationCommandLine: Display: ...Automation Test Queue Empty"
     $pendingForcedSuccess = $false
@@ -280,7 +281,7 @@ function Invoke-UnrealAutomationScenario {
         }
     }
 
-    $effectiveExitLogPath = Get-EffectiveUnrealLogPath -PreferredPath $LogPath -ProjectRootPath $projectRoot -RunStartedAt $runStartedAt
+    $effectiveExitLogPath = Get-EffectiveUnrealLogPath -PreferredPath $LogPath -ProjectFile $ProjectFile -RunStartedAt $runStartedAt
     $completedSuccessfully = $false
     if (Test-Path -LiteralPath $effectiveExitLogPath) {
         $hasCompletionMarker = $null -ne (Select-String -Path $effectiveExitLogPath -SimpleMatch -Pattern $completionMarker -ErrorAction SilentlyContinue)
@@ -414,9 +415,14 @@ function Write-LatestReport {
 
 $repoRootResolved = (Resolve-Path -LiteralPath $RepoRoot).Path
 $projectRootResolved = (Resolve-Path -LiteralPath $ProjectRoot).Path
-$projectFile = Join-Path $projectRootResolved "blender_unreal.uproject"
+$projects = @(Get-ChildItem -LiteralPath $projectRootResolved -File -Filter "*.uproject")
+if ($projects.Count -ne 1) {
+    throw "Expected exactly one .uproject in $projectRootResolved"
+}
+$projectFile = $projects[0].FullName
+$editorTarget = $projects[0].BaseName + "Editor"
 $manifestPath = Join-Path $repoRootResolved "Plugins\GeometryNodesBridge\Config\PerfBenchmarks.json"
-$rawTimingCsvPath = Join-Path $repoRootResolved "GeometryNodesBridgeTimingHistory.csv"
+$rawTimingCsvPath = Join-Path $projectRootResolved "GeometryNodesBridgeTimingHistory.csv"
 $summaryCsvPath = Join-Path $repoRootResolved "GeometryNodesBridgePerfSummary.csv"
 $latestReportPath = Join-Path $repoRootResolved "GeometryNodesBridgePerfLatestReport.md"
 $automationReportPath = Join-Path $projectRootResolved "Saved\Automation\GeometryNodesBridgePerf"
@@ -443,7 +449,9 @@ if ($staleCmdProcesses.Count -gt 0) {
 if (-not $SkipSync) {
     $syncArgs = @(
         "-ExecutionPolicy", "Bypass",
-        "-File", (Join-Path $repoRootResolved "scripts\Sync-GeometryNodesBridgeToProject.ps1")
+        "-File", (Join-Path $repoRootResolved "scripts\Sync-GeometryNodesBridgeToProject.ps1"),
+        "-SourcePlugin", (Join-Path $repoRootResolved "Plugins\GeometryNodesBridge"),
+        "-TargetPlugin", (Join-Path $projectRootResolved "Plugins\GeometryNodesBridge")
     )
     if ($SkipBuild) {
         $syncArgs += "-PreserveGeneratedArtifacts"
@@ -456,7 +464,7 @@ if (-not $SkipSync) {
 }
 
 if (-not $SkipBuild) {
-    & (Join-Path $EngineRoot "Engine\Build\BatchFiles\Build.bat") blender_unrealEditor Win64 Development $projectFile -WaitMutex
+    & (Join-Path $EngineRoot "Engine\Build\BatchFiles\Build.bat") $editorTarget Win64 Development $projectFile -WaitMutex
     if ($LASTEXITCODE -ne 0) {
         throw "Unreal editor build failed with exit code $LASTEXITCODE"
     }
@@ -522,7 +530,7 @@ foreach ($scenario in $manifest.scenarios) {
 
 foreach ($scenario in $manifest.scenarios) {
     $scenarioId = [string]$scenario.id
-    $effectiveUnrealLogPath = Get-EffectiveUnrealLogPath -PreferredPath $scenarioLogPaths[$scenarioId] -ProjectRootPath $projectRootResolved -RunStartedAt $runStartedAt
+    $effectiveUnrealLogPath = Get-EffectiveUnrealLogPath -PreferredPath $scenarioLogPaths[$scenarioId] -ProjectFile $projectFile -RunStartedAt $runStartedAt
     if (Test-Path -LiteralPath $effectiveUnrealLogPath) {
         $logErrors = Select-String -Path $effectiveUnrealLogPath -Pattern 'Automation Test Failed|LogAutomationController: Error:|LogGeometryNodesBridge: Error:|LogGeometryNodesBridgeBake: Error:'
         if ($null -ne $logErrors -and $logErrors.Count -gt 0) {

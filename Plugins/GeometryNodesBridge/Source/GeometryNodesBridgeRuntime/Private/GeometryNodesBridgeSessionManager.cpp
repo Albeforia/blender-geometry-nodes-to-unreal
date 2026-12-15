@@ -14,12 +14,17 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformTime.h"
+#include "HAL/PlatformMisc.h"
+#include "Interfaces/IPluginManager.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "ProceduralMeshComponent.h"
 #include "Serialization/JsonSerializer.h"
 #include "UObject/UObjectIterator.h"
 
+#if PLATFORM_WINDOWS
+#include "Windows/WindowsHWrapper.h"
+#endif
 
 #include "SessionManager/GeometryNodesBridgeSessionManagerHelpers.inl"
 

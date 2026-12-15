@@ -24,7 +24,13 @@ public:
         ))
     bool bAutoStartSessionOnEditorLaunch = true;
 
-    UPROPERTY(EditAnywhere, Config, Category = "Session")
+    UPROPERTY(
+        EditAnywhere,
+        Config,
+        Category = "Session",
+        meta = (
+            ToolTip = "Optional Blender 5.2+ executable or directory. Leave empty to find Blender in Steam libraries and Blender Foundation installations."
+        ))
     FFilePath BlenderExecutablePath;
 
     UPROPERTY(
@@ -33,7 +39,7 @@ public:
         Category = "Session",
         meta = (
             DisplayName = "Bridge Worker Script Path",
-            ToolTip = "Path to geometry_nodes_bridge_server.py, or to a directory that contains it. This setting is required."
+            ToolTip = "Optional path to geometry_nodes_bridge_server.py or its directory. Leave empty to find GeometryNodesBridgeWorker inside the plugin or beside it. Relative paths start at the project directory."
         ))
     FFilePath WorkerScriptPath;
 
@@ -66,7 +72,7 @@ public:
             DisplayName = "Automation Fixture Root Directory",
             ToolTip = "Root folder for local Blender fixture files consumed by the automated performance loop."
         ))
-    FDirectoryPath AutomationFixtureRootDirectory = { TEXT("C:/Users/Lassiter/Downloads/Blender_Geo") };
+    FDirectoryPath AutomationFixtureRootDirectory;
 
     UPROPERTY(
         EditAnywhere,
