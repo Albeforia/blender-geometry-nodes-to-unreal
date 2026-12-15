@@ -1,11 +1,16 @@
 param(
-    [string]$SourcePlugin = (Join-Path $PSScriptRoot "..\Plugins\GeometryNodesBridge"),
+    [string]$SourcePlugin,
     [Parameter(Mandatory = $true)][string]$TargetPlugin,
     [switch]$PreserveGeneratedArtifacts,
     [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
+
+# Windows PowerShell can leave $PSScriptRoot empty during parameter binding.
+if (-not $PSBoundParameters.ContainsKey('SourcePlugin')) {
+    $SourcePlugin = Join-Path $PSScriptRoot "..\Plugins\GeometryNodesBridge"
+}
 
 $sourceResolved = (Resolve-Path -LiteralPath $SourcePlugin).Path
 $targetResolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetPlugin).TrimEnd('\', '/')
