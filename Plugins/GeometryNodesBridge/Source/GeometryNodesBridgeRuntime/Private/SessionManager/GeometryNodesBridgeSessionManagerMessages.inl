@@ -292,21 +292,20 @@ void FGeometryNodesBridgeSessionManager::HandleSessionMessageReceived(const FGeo
             return;
         }
 
-        if (!Message.Mesh.IsValid())
+        if (!Message.GeometryOutput || !Message.GeometryOutput->PreviewMesh.IsSet())
         {
             if (IsValid(PrimaryRecipient))
             {
-                PrimaryRecipient->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to read cooked mesh from shared memory."));
+                PrimaryRecipient->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to read the named mesh output. Check that the plugin and Blender worker versions match."));
             }
             return;
         }
 
-        const FBridgeDecodedMesh& DecodedMesh = *Message.Mesh;
+        const FBridgeDecodedMesh& DecodedMesh = Message.GeometryOutput->PreviewMesh.GetValue();
         const double ReadDecodeMs = Message.ReadDecodeMs;
         if (!PendingRequest.CookCacheKey.IsEmpty())
         {
-            FCookedTargetCache& CachedCook = CookedTargetCaches.FindOrAdd(PendingRequest.CookCacheKey);
-            CachedCook.DecodedMesh = DecodedMesh;
+            CookedTargetCaches.FindOrAdd(PendingRequest.CookCacheKey).UpdatePreview(*Message.GeometryOutput);
         }
 
         if (RecipientComponents.IsEmpty())
@@ -434,18 +433,17 @@ void FGeometryNodesBridgeSessionManager::HandleSessionMessageReceived(const FGeo
         FBridgeWorkerTimingBreakdown WorkerTimings;
         ParseWorkerTimingBreakdown(Message.Payload, WorkerTimings);
 
-        if (!Message.InstanceBake.IsValid())
+        if (!Message.GeometryOutput || !Message.GeometryOutput->HasInstances())
         {
             Component->bPendingInstancedBake = false;
-            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to read instanced bake data from shared memory."));
+            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to read the instance output. Check that the plugin and Blender worker versions match."));
             return;
         }
         const double ReadDecodeMs = Message.ReadDecodeMs;
 
         if (!PendingRequest.CookCacheKey.IsEmpty())
         {
-            FCookedTargetCache& CachedCook = CookedTargetCaches.FindOrAdd(PendingRequest.CookCacheKey);
-            CachedCook.DecodedInstanceBake = *Message.InstanceBake;
+            CookedTargetCaches.FindOrAdd(PendingRequest.CookCacheKey).UpdateGeometry(*Message.GeometryOutput);
         }
 
         const double BakeExecuteStartSeconds = FPlatformTime::Seconds();

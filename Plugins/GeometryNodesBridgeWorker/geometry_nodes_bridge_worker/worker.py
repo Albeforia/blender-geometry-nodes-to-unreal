@@ -26,7 +26,9 @@ from .common import (
     np,
     to_float_list,
 )
-from .geometry import GeometryTraversal
+from .geometry import (
+    BridgeGeometryInput, BridgeGeometryOutput, BridgeInstance, BridgeMeshPrototype, GeometryTraversal, PrototypeType,
+)
 from .shared_memory import (
     BridgeInstanceBakeMaterialSlotRecord,
     BridgeInstanceBakePayloadHeader,
@@ -1319,6 +1321,7 @@ class BridgeWorker:
         prototype_lookup[prototype_key] = len(prototypes)
         prototypes.append(
             {
+                "prototype_type": PrototypeType.GENERATED_MESH,
                 "prototype_key": prototype_key,
                 "positions": positions,
                 "normals": normals,
@@ -1332,32 +1335,41 @@ class BridgeWorker:
         )
         return prototype_lookup[prototype_key]
 
-    def build_instance_bake_payload_for_target(self, target_object, depsgraph):
-        evaluated = target_object.evaluated_get(depsgraph)
-        traversal = GeometryTraversal(depsgraph, self.extract_local_render_buffers_for_mesh)
-        parts = traversal.collect(evaluated.evaluated_geometry())
-        # A root mesh participates in a mixed bake, but is not itself a GN instance.
-        true_instance_count = sum(local is not None for _, local in parts)
+    def build_instance_bake_payload(self, output: BridgeGeometryOutput):
+        true_instance_count = output.true_instance_count
         if not true_instance_count:
-            return None, None
+            return None
 
         prototypes = []
         placements = []
         prototype_lookup = {}
         registered = {}
-        world = evaluated.matrix_world.copy()
-        for mesh_index, local in parts:
-            transform = world if local is None else world @ local
+        for mesh_index, local in output.instances:
+            prototype = output.meshes[mesh_index]
+            transform = output.world if local is None else output.world @ local
             linear = transform.to_3x3()
             # FTransform cannot encode shear from a rotated child under non-uniform
             # scale. Only those placements need a transformed prototype variant.
             shear = None if linear.is_orthogonal_axis_vectors else linear.freeze()
             key = (mesh_index, shear)
             if key not in registered:
-                buffers = traversal.meshes[mesh_index]
-                if shear is not None:
-                    buffers = self.transform_render_part(buffers, shear.to_4x4(), convert_to_unreal=False)
-                registered[key] = self.register_instance_prototype(buffers, prototype_lookup, prototypes)
+                if prototype.type == PrototypeType.UNREAL_ASSET_REFERENCE:
+                    if shear is not None:
+                        raise ValueError("Cannot apply shear to an Unreal asset reference")
+                    asset_key = f"asset:{prototype.asset_id}"
+                    if asset_key not in prototype_lookup:
+                        prototype_lookup[asset_key] = len(prototypes)
+                        prototypes.append({
+                            "prototype_type": prototype.type,
+                            "prototype_key": asset_key,
+                            "asset_id": prototype.asset_id,
+                        })
+                    registered[key] = prototype_lookup[asset_key]
+                else:
+                    buffers = prototype.buffers
+                    if shear is not None:
+                        buffers = self.transform_render_part(buffers, shear.to_4x4(), convert_to_unreal=False)
+                    registered[key] = self.register_instance_prototype(buffers, prototype_lookup, prototypes)
 
             prototype_index = registered[key]
             if prototype_index is not None:
@@ -1365,20 +1377,17 @@ class BridgeWorker:
                     transform = Matrix.Translation(transform.translation)
                 placements.append({
                     "prototype_index": prototype_index,
+                    "is_direct_geometry": local is None,
                     "transform": self.convert_matrix_to_unreal_transform(transform),
                 })
 
         if not placements:
-            return None, None
-
-        return (
-            {
-                "prototypes": prototypes,
-                "placements": placements,
-                "true_instance_count": true_instance_count,
-            },
-            f"{target_object.name} ({true_instance_count} GN instances)",
-        )
+            return None
+        return {
+            "prototypes": prototypes,
+            "placements": placements,
+            "true_instance_count": true_instance_count,
+        }
 
     def serialize_instance_bake_payload(self, payload: dict[str, object]) -> bytes:
         prototypes = list(payload.get("prototypes", []) or [])
@@ -1404,6 +1413,16 @@ class BridgeWorker:
         prototype_buffers: list[tuple[BridgeInstanceBakePrototypeRecord, bytes, bytes, bytes, bytes]] = []
 
         for prototype in prototypes:
+            prototype_record = BridgeInstanceBakePrototypeRecord()
+            prototype_record.prototype_type = PrototypeType(prototype["prototype_type"])
+            prototype_record.prototype_key_offset, prototype_record.prototype_key_length = intern_string(
+                prototype["prototype_key"]
+            )
+            if prototype_record.prototype_type == PrototypeType.UNREAL_ASSET_REFERENCE:
+                prototype_record.asset_id_offset, prototype_record.asset_id_length = intern_string(prototype["asset_id"])
+                prototype_records.append(prototype_record)
+                continue
+
             positions = np.ascontiguousarray(prototype["positions"], dtype=np.float32)
             normals = np.ascontiguousarray(prototype["normals"], dtype=np.float32)
             uv0 = np.ascontiguousarray(prototype["uv0"], dtype=np.float32)
@@ -1411,10 +1430,6 @@ class BridgeWorker:
             material_slots = list(prototype.get("material_slots", []) or [])
             sections = list(prototype.get("sections", []) or [])
 
-            prototype_record = BridgeInstanceBakePrototypeRecord()
-            prototype_record.prototype_key_offset, prototype_record.prototype_key_length = intern_string(
-                prototype.get("prototype_key", "")
-            )
             prototype_record.first_material_slot_index = len(material_slot_records)
             prototype_record.material_slot_count = len(material_slots)
             prototype_record.first_section_index = len(section_records)
@@ -1465,7 +1480,8 @@ class BridgeWorker:
         for placement in placements:
             transform = placement.get("transform", {})
             placement_record = BridgeInstanceBakePlacementRecord()
-            placement_record.prototype_index = int(placement.get("prototype_index", 0))
+            placement_record.prototype_index = placement["prototype_index"]
+            placement_record.is_direct_geometry = placement["is_direct_geometry"]
             placement_record.translation[:] = to_float_list(transform.get("translation", (0.0, 0.0, 0.0)), 3, 0.0)
             placement_record.rotation[:] = to_float_list(transform.get("rotation", (0.0, 0.0, 0.0, 1.0)), 4, 0.0)
             placement_record.scale3d[:] = to_float_list(transform.get("scale3d", (1.0, 1.0, 1.0)), 3, 1.0)
@@ -1506,7 +1522,7 @@ class BridgeWorker:
 
         header = BridgeInstanceBakePayloadHeader()
         header.magic = 0x42424950
-        header.version = 1
+        header.version = 2
         header.prototype_count = len(prototype_records)
         header.material_slot_count = len(material_slot_records)
         header.section_count = len(section_records)
@@ -1559,67 +1575,50 @@ class BridgeWorker:
 
         return bytes(payload_bytes)
 
-    def extract_render_buffers_for_geometry_nodes_target(self, target_object, depsgraph):
-        extract_timings = make_extract_timing_breakdown()
-        geometry_access_start_time = time.perf_counter()
+    def extract_geometry_output(
+        self, target_object, depsgraph, name: str, timings: dict, *, mesh_fallback: bool = False
+    ) -> BridgeGeometryOutput:
+        start = time.perf_counter()
         evaluated = target_object.evaluated_get(depsgraph)
         geometry = evaluated.evaluated_geometry()
-        extract_timings["geometry_access_ms"] = elapsed_ms(geometry_access_start_time)
+        output = BridgeGeometryOutput(name, evaluated.matrix_world.copy())
+        timings["geometry_access_ms"] = elapsed_ms(start)
 
-        build_parts_start_time = time.perf_counter()
+        start = time.perf_counter()
         traversal = GeometryTraversal(
-            depsgraph, lambda mesh: self.extract_local_render_buffers_for_mesh(mesh, extract_timings)
+            depsgraph, lambda mesh: self.extract_local_render_buffers_for_mesh(mesh, timings), output
         )
-        parts = traversal.collect(geometry)
-        meshes = [self.build_preview_mesh_payload(buffers) for buffers in traversal.meshes]
-        extract_timings["build_parts_ms"] = elapsed_ms(build_parts_start_time)
-        if not parts:
-            return None, None, extract_timings
+        output.instances = traversal.collect(geometry)
+        if mesh_fallback and not output.instances:
+            # Some convertible objects only supply triangles through to_mesh().
+            # Detach their buffers before releasing the temporary Blender mesh.
+            mesh = evaluated.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
+            if mesh is not None:
+                try:
+                    buffers = self.extract_local_render_buffers_for_mesh(mesh, timings)
+                    if buffers is not None:
+                        output.instances.append(BridgeInstance(len(output.meshes), None))
+                        output.meshes.append(BridgeMeshPrototype(buffers=buffers))
+                finally:
+                    evaluated.to_mesh_clear()
+        timings["build_parts_ms"] = elapsed_ms(start)
+        return output
 
-        merged_buffers = self.merge_preview_render_parts(
-            ((meshes[index], local) for index, local in parts),
-            evaluated.matrix_world.copy(),
+    def build_preview_buffers(self, output: BridgeGeometryOutput, timings: dict):
+        if not output.instances:
+            return None
+        if any(mesh.type == PrototypeType.UNREAL_ASSET_REFERENCE for mesh in output.meshes):
+            raise ValueError("Preview of Unreal asset references requires an Unreal asset binding")
+
+        start = time.perf_counter()
+        meshes = [self.build_preview_mesh_payload(mesh.buffers) for mesh in output.meshes]
+        timings["build_parts_ms"] += elapsed_ms(start)
+        return self.merge_preview_render_parts(
+            ((meshes[index], local) for index, local in output.instances),
+            output.world,
             convert_to_unreal=True,
-            extract_timings=extract_timings,
+            extract_timings=timings,
         )
-        if merged_buffers is None:
-            return None, None, extract_timings
-
-        instance_count = sum(local is not None for _, local in parts)
-        label = target_object.name
-        if instance_count:
-            label += f" ({instance_count} GN instances)"
-        return merged_buffers, label, extract_timings
-
-    def extract_render_buffers_for_object(self, target_object, depsgraph):
-        extract_timings = make_extract_timing_breakdown()
-        geometry_access_start_time = time.perf_counter()
-        evaluated_object = target_object.evaluated_get(depsgraph)
-        evaluated_mesh = evaluated_object.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
-        geometry_access_end_time = time.perf_counter()
-        extract_timings["geometry_access_ms"] += elapsed_ms(geometry_access_start_time, geometry_access_end_time)
-
-        if evaluated_mesh is None:
-            raise RuntimeError(f"Failed to evaluate Blender object '{target_object.name}' into a mesh")
-
-        try:
-            extracted_buffers = self.extract_local_render_buffers_for_mesh(evaluated_mesh, extract_timings)
-            if extracted_buffers is None:
-                return None, extract_timings
-
-            transformed_part = self.transform_render_part(
-                extracted_buffers,
-                evaluated_object.matrix_world.copy(),
-                convert_to_unreal=True,
-                extract_timings=extract_timings,
-            )
-            merge_start_time = time.perf_counter()
-            merged_buffers = self.merge_render_parts([transformed_part])
-            merge_end_time = time.perf_counter()
-            extract_timings["merge_ms"] += elapsed_ms(merge_start_time, merge_end_time)
-            return merged_buffers, extract_timings
-        finally:
-            evaluated_object.to_mesh_clear()
 
     def write_mesh_to_shared_memory(
         self,
@@ -1748,69 +1747,56 @@ class BridgeWorker:
         header.active_slot = slot_index
         return int(slot_index)
 
-    def cook_target(self, payload: dict) -> None:
+    def evaluate_geometry_input(
+        self, inputs: BridgeGeometryInput, *, mesh_fallback: bool = False
+    ) -> tuple[BridgeGeometryOutput, dict, dict]:
         if bpy is None:
-            raise RuntimeError("Real mesh cooking requires Blender's bpy module")
+            raise RuntimeError("Geometry evaluation requires Blender's bpy module")
 
-        total_start_time = time.perf_counter()
-        request_id = str(payload.get("request_id") or "")
-        source_handle = str(payload.get("source_handle") or "").strip()
-        target_id = str(payload.get("target_id") or "").strip()
-        component_handle = str(payload.get("component_handle") or "").strip()
-        values = payload.get("values", {})
-        if not isinstance(values, dict):
-            values = {}
-        curve_payload = payload.get("owner_curve", {})
-        if not isinstance(curve_payload, dict):
-            curve_payload = {}
-        geometry_bindings_payload = payload.get("geometry_bindings", [])
-        if not isinstance(geometry_bindings_payload, list):
-            geometry_bindings_payload = []
+        start = time.perf_counter()
+        source, descriptor, target, modifier = self.resolve_target(inputs.source_handle, inputs.target_id)
+        supports_curve = self.build_target_capabilities(target, modifier)["supports_curve_owner"]
+        if supports_curve or inputs.bindings:
+            target, modifier = self.resolve_component_target(source, descriptor, target, inputs.component_handle)
+        resolve_ms = elapsed_ms(start)
 
-        resolve_start_time = time.perf_counter()
-        source_state, target_descriptor, target_object, modifier = self.resolve_target(source_handle, target_id)
-        capabilities = self.build_target_capabilities(target_object, modifier)
-        if bool(capabilities.get("supports_curve_owner", False)) or len(geometry_bindings_payload) > 0:
-            working_object, working_modifier = self.resolve_component_target(
-                source_state,
-                target_descriptor,
-                target_object,
-                component_handle,
-            )
-            target_object = working_object
-            modifier = working_modifier
-        resolve_end_time = time.perf_counter()
+        start = time.perf_counter()
+        if inputs.bindings:
+            self.apply_geometry_binding_payloads(target, inputs.bindings)
+        elif supports_curve:
+            self.apply_curve_owner_payload(target, inputs.owner_curve)
+        self.apply_geometry_nodes_inputs(target, modifier, inputs.values)
+        inputs_ms = elapsed_ms(start)
 
-        inputs_start_time = time.perf_counter()
-        if geometry_bindings_payload:
-            self.apply_geometry_binding_payloads(target_object, geometry_bindings_payload)
-            self.apply_geometry_nodes_inputs(target_object, modifier, values)
-        elif bool(capabilities.get("supports_curve_owner", False)):
-            self.apply_curve_owner_payload(target_object, curve_payload)
-            self.apply_geometry_nodes_inputs(target_object, modifier, values)
-        else:
-            self.apply_geometry_nodes_inputs(target_object, modifier, values)
-        inputs_end_time = time.perf_counter()
-
-        eval_start_time = time.perf_counter()
+        start = time.perf_counter()
         bpy.context.view_layer.update()
         depsgraph = bpy.context.evaluated_depsgraph_get()
-        eval_end_time = time.perf_counter()
-
-        extract_start_time = time.perf_counter()
-        extracted_buffers, cooked_target_label, extract_timings = self.extract_render_buffers_for_geometry_nodes_target(
-            target_object,
-            depsgraph,
+        timings = {
+            "timing_worker_resolve_ms": resolve_ms,
+            "timing_worker_inputs_ms": inputs_ms,
+            "timing_worker_eval_ms": elapsed_ms(start),
+        }
+        # Duplicated working objects have component-specific names. Keep the output
+        # identity stable across preview, bake and copies of the same target.
+        start = time.perf_counter()
+        extract_timings = make_extract_timing_breakdown()
+        output = self.extract_geometry_output(
+            target, depsgraph, str(descriptor["object_name"]), extract_timings, mesh_fallback=mesh_fallback
         )
-        if extracted_buffers is None:
-            extracted_buffers, extract_timings = self.extract_render_buffers_for_object(target_object, depsgraph)
-            cooked_target_label = str(target_descriptor["object_name"])
-        else:
-            cooked_target_label = str(target_descriptor["object_name"])
-        extract_end_time = time.perf_counter()
+        timings["timing_worker_extract_ms"] = elapsed_ms(start)
+        return output, timings, extract_timings
+
+    def cook_target(self, payload: dict) -> None:
+        total_start_time = time.perf_counter()
+        request_id = str(payload.get("request_id") or "")
+        inputs = BridgeGeometryInput.from_payload(payload)
+        output, timings, extract_timings = self.evaluate_geometry_input(inputs, mesh_fallback=True)
+        start = time.perf_counter()
+        extracted_buffers = self.build_preview_buffers(output, extract_timings)
+        timings["timing_worker_extract_ms"] += elapsed_ms(start)
 
         if extracted_buffers is None or extracted_buffers[0].size == 0:
-            raise RuntimeError(f"Target '{target_id}' did not produce any triangles")
+            raise RuntimeError(f"Target '{inputs.target_id}' did not produce any triangles")
 
         merged_positions = extracted_buffers[0]
         merged_normals = extracted_buffers[1]
@@ -1826,8 +1812,8 @@ class BridgeWorker:
             merged_uv0,
             merged_indices,
             request_id=request_id,
-            source_handle=source_handle,
-            target_id=target_id,
+            source_handle=inputs.source_handle,
+            target_id=inputs.target_id,
         )
         shared_write_end_time = time.perf_counter()
         if slot_index is None:
@@ -1837,21 +1823,19 @@ class BridgeWorker:
         self.send_for_request(
             "CookComplete",
             request_id=request_id,
-            source_handle=source_handle,
-            target_id=target_id,
+            source_handle=inputs.source_handle,
+            target_id=inputs.target_id,
             slot=slot_index,
             sequence=int(BridgeSharedHeader.from_buffer(self.shared_memory).slots[slot_index].sequence),
             vertex_count=int(merged_positions.shape[0]),
             index_count=int(merged_indices.shape[0]),
-            object_name=cooked_target_label,
+            output_name=output.name,
+            object_name=output.name,
             object_count=1,
             material_slots=material_slots,
             sections=section_descriptors,
             timing_worker_total_ms=elapsed_ms(total_start_time, total_end_time),
-            timing_worker_resolve_ms=elapsed_ms(resolve_start_time, resolve_end_time),
-            timing_worker_inputs_ms=elapsed_ms(inputs_start_time, inputs_end_time),
-            timing_worker_eval_ms=elapsed_ms(eval_start_time, eval_end_time),
-            timing_worker_extract_ms=elapsed_ms(extract_start_time, extract_end_time),
+            **timings,
             timing_worker_extract_geometry_access_ms=float(extract_timings["geometry_access_ms"]),
             timing_worker_extract_build_parts_ms=float(extract_timings["build_parts_ms"]),
             timing_worker_extract_mesh_prepare_ms=float(extract_timings["mesh_prepare_ms"]),
@@ -1863,59 +1847,15 @@ class BridgeWorker:
         )
 
     def request_instance_bake(self, payload: dict) -> None:
-        if bpy is None:
-            raise RuntimeError("Instance bake requests require Blender's bpy module")
-
         total_start_time = time.perf_counter()
         request_id = str(payload.get("request_id") or "")
-        source_handle = str(payload.get("source_handle") or "").strip()
-        target_id = str(payload.get("target_id") or "").strip()
-        component_handle = str(payload.get("component_handle") or "").strip()
-        values = payload.get("values", {})
-        if not isinstance(values, dict):
-            values = {}
-        curve_payload = payload.get("owner_curve", {})
-        if not isinstance(curve_payload, dict):
-            curve_payload = {}
-        geometry_bindings_payload = payload.get("geometry_bindings", [])
-        if not isinstance(geometry_bindings_payload, list):
-            geometry_bindings_payload = []
-
-        resolve_start_time = time.perf_counter()
-        source_state, target_descriptor, target_object, modifier = self.resolve_target(source_handle, target_id)
-        capabilities = self.build_target_capabilities(target_object, modifier)
-        if bool(capabilities.get("supports_curve_owner", False)) or len(geometry_bindings_payload) > 0:
-            working_object, working_modifier = self.resolve_component_target(
-                source_state,
-                target_descriptor,
-                target_object,
-                component_handle,
-            )
-            target_object = working_object
-            modifier = working_modifier
-        resolve_end_time = time.perf_counter()
-
-        inputs_start_time = time.perf_counter()
-        if geometry_bindings_payload:
-            self.apply_geometry_binding_payloads(target_object, geometry_bindings_payload)
-            self.apply_geometry_nodes_inputs(target_object, modifier, values)
-        elif bool(capabilities.get("supports_curve_owner", False)):
-            self.apply_curve_owner_payload(target_object, curve_payload)
-            self.apply_geometry_nodes_inputs(target_object, modifier, values)
-        else:
-            self.apply_geometry_nodes_inputs(target_object, modifier, values)
-        inputs_end_time = time.perf_counter()
-
-        eval_start_time = time.perf_counter()
-        bpy.context.view_layer.update()
-        depsgraph = bpy.context.evaluated_depsgraph_get()
-        eval_end_time = time.perf_counter()
-
-        extract_start_time = time.perf_counter()
-        instance_bake_payload, baked_target_label = self.build_instance_bake_payload_for_target(target_object, depsgraph)
-        extract_end_time = time.perf_counter()
+        inputs = BridgeGeometryInput.from_payload(payload)
+        output, timings, _ = self.evaluate_geometry_input(inputs)
+        start = time.perf_counter()
+        instance_bake_payload = self.build_instance_bake_payload(output)
+        timings["timing_worker_extract_ms"] += elapsed_ms(start)
         if instance_bake_payload is None:
-            raise RuntimeError(f"Target '{target_id}' did not produce recoverable instances for instanced bake")
+            raise RuntimeError(f"Target '{inputs.target_id}' did not produce recoverable instances for instanced bake")
 
         serialize_start_time = time.perf_counter()
         serialized_payload = self.serialize_instance_bake_payload(instance_bake_payload)
@@ -1927,8 +1867,8 @@ class BridgeWorker:
             placement_count=len(instance_bake_payload["placements"]),
             true_instance_count=int(instance_bake_payload["true_instance_count"]),
             request_id=request_id,
-            source_handle=source_handle,
-            target_id=target_id,
+            source_handle=inputs.source_handle,
+            target_id=inputs.target_id,
         )
         shared_write_end_time = time.perf_counter()
         if slot_index is None:
@@ -1938,19 +1878,17 @@ class BridgeWorker:
         self.send_for_request(
             "InstanceBakeComplete",
             request_id=request_id,
-            source_handle=source_handle,
-            target_id=target_id,
+            source_handle=inputs.source_handle,
+            target_id=inputs.target_id,
             slot=slot_index,
             sequence=int(BridgeInstanceBakeSharedHeader.from_buffer(self.instance_memory).slots[slot_index].sequence),
             prototype_count=len(instance_bake_payload["prototypes"]),
             instance_count=len(instance_bake_payload["placements"]),
             true_instance_count=int(instance_bake_payload["true_instance_count"]),
-            object_name=str(baked_target_label or target_descriptor["object_name"]),
+            output_name=output.name,
+            object_name=f"{output.name} ({output.true_instance_count} GN instances)",
             timing_worker_total_ms=elapsed_ms(total_start_time, total_end_time),
-            timing_worker_resolve_ms=elapsed_ms(resolve_start_time, resolve_end_time),
-            timing_worker_inputs_ms=elapsed_ms(inputs_start_time, inputs_end_time),
-            timing_worker_eval_ms=elapsed_ms(eval_start_time, eval_end_time),
-            timing_worker_extract_ms=elapsed_ms(extract_start_time, extract_end_time),
+            **timings,
             timing_worker_serialize_ms=elapsed_ms(serialize_start_time, serialize_end_time),
             timing_worker_shared_write_ms=elapsed_ms(shared_write_start_time, shared_write_end_time),
         )

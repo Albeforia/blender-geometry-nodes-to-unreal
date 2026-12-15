@@ -59,11 +59,21 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
     }
     else
     {
-        const FBridgeDecodedInstanceBake* InstanceBake =
-            FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().FindCachedInstanceBake(Component);
-        if (InstanceBake == nullptr || InstanceBake->Prototypes.IsEmpty() || InstanceBake->Placements.IsEmpty())
+        const FBridgeGeometryOutput* InstanceBake =
+            FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().FindCachedGeometryOutput(Component);
+        if (InstanceBake == nullptr || !InstanceBake->HasInstances())
         {
             Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("No instanced bake payload is available yet."));
+            return false;
+        }
+
+        // Reference resolution needs a trusted binding from the requesting component.
+        // Reject the whole bake before generating materials or spawning an actor.
+        if (InstanceBake->Meshes.ContainsByPredicate([](const FBridgeMeshPrototype& Prototype)
+            { return Prototype.Type == EBridgePrototypeType::UnrealAssetReference; }))
+        {
+            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error,
+                TEXT("This output contains Unreal asset references. Asset binding is not supported yet."));
             return false;
         }
 
@@ -80,9 +90,9 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
         }
 
         TMap<int32, TArray<FTransform>> PlacementsByPrototypeIndex;
-        for (const FBridgeInstanceBakePlacement& Placement : InstanceBake->Placements)
+        for (const FBridgeInstance& Placement : InstanceBake->Instances)
         {
-            if (Placement.PrototypeIndex >= 0 && Placement.PrototypeIndex < InstanceBake->Prototypes.Num())
+            if (Placement.PrototypeIndex >= 0 && Placement.PrototypeIndex < InstanceBake->Meshes.Num())
             {
                 PlacementsByPrototypeIndex.FindOrAdd(Placement.PrototypeIndex).Add(Placement.Transform);
             }
@@ -108,11 +118,11 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
 
         const FString SourceScopeKey = BuildSourceScopeKey(Component);
         TArray<FGeometryNodesBridgeBakedPrototypeMeshReference> PrototypeReferences;
-        PrototypeReferences.Reserve(InstanceBake->Prototypes.Num());
+        PrototypeReferences.Reserve(InstanceBake->Meshes.Num());
 
-        for (int32 PrototypeIndex = 0; PrototypeIndex < InstanceBake->Prototypes.Num(); ++PrototypeIndex)
+        for (int32 PrototypeIndex = 0; PrototypeIndex < InstanceBake->Meshes.Num(); ++PrototypeIndex)
         {
-            const FBridgeInstanceBakePrototype& Prototype = InstanceBake->Prototypes[PrototypeIndex];
+            const FBridgeMeshPrototype& Prototype = InstanceBake->Meshes[PrototypeIndex];
             if (Prototype.PrototypeKey.IsEmpty())
             {
                 continue;
@@ -195,7 +205,7 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
             FString::Printf(
                 TEXT("Baked %d shared prototype meshes across %d instances."),
                 Component->BakedPrototypeMeshes.Num(),
-                InstanceBake->Placements.Num()));
+                InstanceBake->Instances.Num()));
     }
 
     if (bWasShowingBakedOutput)

@@ -471,43 +471,27 @@ namespace
         return FJsonSerializer::Serialize(JsonObject, Writer);
     }
 
-    bool BuildCookCacheKey(
-        const FString& SourceHandle,
-        const FString& TargetId,
-        const TArray<FBridgeInputSchema>& Schema,
-        const FInstancedPropertyBag& InputValues,
-        const FString& CurveHash,
-        const FString& GeometryBindingsHash,
-        FString& OutCookCacheKey)
+    TSharedRef<FJsonObject> MakeGeometryRequest(
+        const FBridgeGeometryInput& Input,
+        const FString& RequestId,
+        const FString& ComponentHandle)
     {
-        OutCookCacheKey.Reset();
-
-        if (SourceHandle.IsEmpty() || TargetId.IsEmpty())
+        TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
+        Payload->SetStringField(RequestIdFieldName, RequestId);
+        Payload->SetStringField(SourceHandleFieldName, Input.SourceHandle);
+        Payload->SetStringField(TargetIdFieldName, Input.TargetId);
+        Payload->SetStringField(ComponentHandleFieldName, ComponentHandle);
+        GeometryNodesBridge::AddInputValuesToPayload(Input.Schema, Input.Values, Payload);
+        if (Input.OwnerCurve.IsSet())
         {
-            return false;
+            Payload->SetStringField(CurveHashFieldName, Input.CurveHash);
+            GeometryNodesBridge::AddCurveOwnerDataToPayload(Input.OwnerCurve.GetValue(), Payload);
         }
-
-        TSharedRef<FJsonObject> ValuesPayload = MakeShared<FJsonObject>();
-        GeometryNodesBridge::AddInputValuesToPayload(Schema, InputValues, ValuesPayload);
-
-        FString SerializedValuesPayload;
-        if (!SerializeJsonObject(ValuesPayload, SerializedValuesPayload))
+        if (!Input.Bindings.IsEmpty())
         {
-            return false;
+            GeometryNodesBridge::AddGeometryBindingPayloadsToPayload(Input.Bindings, Payload);
         }
-
-        OutCookCacheKey = FString::Printf(
-            TEXT("%s%s%s%s%s%s%s%s%s"),
-            *SourceHandle,
-            CacheKeyDelimiter,
-            *TargetId,
-            CacheKeyDelimiter,
-            *SerializedValuesPayload,
-            CacheKeyDelimiter,
-            *CurveHash,
-            CacheKeyDelimiter,
-            *GeometryBindingsHash);
-        return true;
+        return Payload;
     }
 
     FString ResolveBridgeFile(const FString& Path, const TCHAR* DefaultFilename)

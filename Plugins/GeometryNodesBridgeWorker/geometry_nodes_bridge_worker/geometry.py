@@ -1,15 +1,108 @@
 """Per-evaluation traversal shared by the preview and instanced bake paths."""
 
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import IntEnum
+from typing import NamedTuple
+
 from .common import MAX_GEOMETRYSET_RECURSION_DEPTH, SUPPORTED_OBJECT_TYPES, Matrix, bpy, np
+
+
+@dataclass(frozen=True, slots=True)
+class BridgeGeometryInput:
+    source_handle: str
+    target_id: str
+    component_handle: str
+    values: dict[str, object]
+    owner_curve: dict[str, object]
+    bindings: list[dict[str, object]]
+
+    @classmethod
+    def from_payload(cls, payload: dict) -> BridgeGeometryInput:
+        values = payload.get("values", {})
+        curve = payload.get("owner_curve", {})
+        bindings = payload.get("geometry_bindings", [])
+        if not isinstance(values, dict) or not isinstance(curve, dict):
+            raise ValueError("Expected objects for values and owner_curve")
+        if not isinstance(bindings, list) or not all(isinstance(item, dict) for item in bindings):
+            raise ValueError("Expected an array of geometry bindings")
+        return cls(
+            str(payload.get("source_handle") or "").strip(),
+            str(payload.get("target_id") or "").strip(),
+            str(payload.get("component_handle") or "").strip(),
+            values, curve, bindings,
+        )
+
+
+class PrototypeType(IntEnum):
+    GENERATED_MESH = 0
+    UNREAL_ASSET_REFERENCE = 1
+
+
+@dataclass(frozen=True, slots=True)
+class BridgeMeshPrototype:
+    buffers: tuple | None = None
+    asset_id: str = ""
+
+    def __post_init__(self):
+        if (self.buffers is not None) == bool(self.asset_id):
+            raise ValueError("A prototype requires either mesh buffers or an Unreal asset ID")
+
+    @property
+    def type(self) -> PrototypeType:
+        return PrototypeType.UNREAL_ASSET_REFERENCE if self.asset_id else PrototypeType.GENERATED_MESH
+
+
+class BridgeInstance(NamedTuple):
+    prototype_index: int
+    transform: Matrix | None  # None marks direct root geometry, including in a mixed output.
+
+
+@dataclass(slots=True)
+class BridgeCurve:
+    positions: np.ndarray
+    closed: bool
+
+
+@dataclass(slots=True)
+class BridgePointCloud:
+    positions: np.ndarray
+
+
+@dataclass(slots=True)
+class BridgeAttribute:
+    name: str
+    owner: str
+    owner_index: int
+    domain: str
+    values: np.ndarray
+
+
+@dataclass(slots=True)
+class BridgeGeometryOutput:
+    """An evaluation snapshot in Blender local space. No evaluated RNA objects escape traversal."""
+
+    name: str
+    world: Matrix
+    meshes: list[BridgeMeshPrototype] = field(default_factory=list)
+    instances: list[BridgeInstance] = field(default_factory=list)
+    curves: list[BridgeCurve] = field(default_factory=list)
+    point_clouds: list[BridgePointCloud] = field(default_factory=list)
+    attributes: list[BridgeAttribute] = field(default_factory=list)
+
+    @property
+    def true_instance_count(self) -> int:
+        return sum(instance.transform is not None for instance in self.instances)
 
 
 class GeometryTraversal:
     """Keep each mesh in local space and return (mesh index, local transform) placements."""
 
-    def __init__(self, depsgraph, extract_mesh):
+    def __init__(self, depsgraph, extract_mesh, output: BridgeGeometryOutput):
         self.depsgraph = depsgraph
         self.extract_mesh = extract_mesh
-        self.meshes = []
+        self.output = output
         # GeometrySet wrappers have no as_pointer(). Keep the actual references alive
         # as keys, only for this evaluation. Never cache evaluated data across cooks.
         self._references = {}
@@ -22,7 +115,7 @@ class GeometryTraversal:
     @staticmethod
     def _place(parts, children, transform):
         for mesh_index, local in children:
-            parts.append((mesh_index, transform if local is None else transform @ local))
+            parts.append(BridgeInstance(mesh_index, transform if local is None else transform @ local))
 
     def _collection_members(self, collection, depth, offset, parts):
         self._check_depth(depth)
@@ -66,8 +159,8 @@ class GeometryTraversal:
         if mesh is not None and len(mesh.polygons):
             buffers = self.extract_mesh(mesh)
             if buffers is not None:
-                parts.append((len(self.meshes), None))
-                self.meshes.append(buffers)
+                parts.append(BridgeInstance(len(self.output.meshes), None))
+                self.output.meshes.append(BridgeMeshPrototype(buffers=buffers))
 
         points = geometry.instances_pointcloud()
         if points is None or not points.points:

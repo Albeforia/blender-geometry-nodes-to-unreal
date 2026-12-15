@@ -683,12 +683,12 @@ namespace
         return StaticMesh;
     }
 
-    void GatherInstanceBakeMaterialSlots(const FBridgeDecodedInstanceBake& InstanceBake, TArray<FBridgeMaterialSlotDescriptor>& OutSlots)
+    void GatherInstanceBakeMaterialSlots(const FBridgeGeometryOutput& InstanceBake, TArray<FBridgeMaterialSlotDescriptor>& OutSlots)
     {
         OutSlots.Reset();
 
         TSet<FString> SeenSlotIds;
-        for (const FBridgeInstanceBakePrototype& Prototype : InstanceBake.Prototypes)
+        for (const FBridgeMeshPrototype& Prototype : InstanceBake.Meshes)
         {
             for (const FBridgeMaterialSlotDescriptor& Slot : Prototype.Mesh.MaterialSlots)
             {

@@ -29,7 +29,8 @@ public:
     bool IsSessionConnected() const;
     EGeometryNodesBridgeConnectionState GetConnectionState() const { return SessionState; }
     const FString& GetLastSessionMessage() const { return LastSessionMessage; }
-    const FBridgeDecodedInstanceBake* FindCachedInstanceBake(const UGeometryNodesBridgeComponent* Component) const;
+    // Borrowed until the next cache mutation. A result may contain preview, hierarchy or both.
+    const FBridgeGeometryOutput* FindCachedGeometryOutput(const UGeometryNodesBridgeComponent* Component) const;
 
 private:
     enum class EBridgeManagerRequestKind : uint8
@@ -52,12 +53,6 @@ private:
         TArray<FBridgeInputSchema> Schema;
         TArray<FBridgeGeometryInputDescriptor> GeometryInputs;
         FBridgeTargetCapabilities Capabilities;
-    };
-
-    struct FCookedTargetCache
-    {
-        FBridgeDecodedMesh DecodedMesh;
-        FBridgeDecodedInstanceBake DecodedInstanceBake;
     };
 
     struct FPendingRequest
@@ -117,8 +112,12 @@ private:
         bool bPreserveInputValues,
         bool bRequestCookAfterDescribe,
         bool bRequestInstanceBakeAfterDescribe);
-    bool TryApplyCachedCook(UGeometryNodesBridgeComponent* Component);
-    bool TryApplyCachedInstanceBake(UGeometryNodesBridgeComponent* Component);
+    static bool BuildGeometryInput(
+        const UGeometryNodesBridgeComponent& Component,
+        FBridgeGeometryInput& OutInput,
+        FString& OutCookCacheKey,
+        FString& OutError);
+    bool TryApplyCachedCook(UGeometryNodesBridgeComponent* Component, const FString& CookCacheKey);
     void RestartSessionForResize(UGeometryNodesBridgeComponent* RetryComponent, EBridgeManagerRequestKind RetryKind, uint64 RequiredSlotBytes);
     FString MakeTrackedComponentStateKey(const UGeometryNodesBridgeComponent* Component) const;
     void TrackComponentState(UGeometryNodesBridgeComponent* Component);
@@ -130,7 +129,7 @@ private:
     TSharedPtr<FGeometryNodesBridgeWorkerSession> Session;
     TMap<FString, FSourceCache> SourceCaches;
     TMap<FString, FTargetSchemaCache> TargetSchemaCaches;
-    TMap<FString, FCookedTargetCache> CookedTargetCaches;
+    TMap<FString, FBridgeGeometryOutput> CookedTargetCaches;
     TMap<FString, FPendingRequest> PendingRequests;
     TSet<FString> TrackedComponentStateKeys;
     TArray<TWeakObjectPtr<UGeometryNodesBridgeComponent>> PendingCookRetryComponents;

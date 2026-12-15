@@ -463,50 +463,21 @@ bool FGeometryNodesBridgeSessionManager::IsSessionConnected() const
     return Session.IsValid() && Session->IsConnected();
 }
 
-const FBridgeDecodedInstanceBake* FGeometryNodesBridgeSessionManager::FindCachedInstanceBake(const UGeometryNodesBridgeComponent* Component) const
+const FBridgeGeometryOutput* FGeometryNodesBridgeSessionManager::FindCachedGeometryOutput(const UGeometryNodesBridgeComponent* Component) const
 {
     if (!IsValid(Component))
     {
         return nullptr;
     }
 
-    FString CurveHash;
-    if (Component->TargetCapabilities.bSupportsCurveOwner)
-    {
-        FBridgeCurveOwnerData CurveData;
-        if (!Component->BuildCurveOwnerData(CurveData, CurveHash))
-        {
-            return nullptr;
-        }
-    }
-
-    TArray<FBridgeGeometryBindingPayload> GeometryBindingPayloads;
-    FString GeometryBindingsHash;
-    FString GeometryBindingsError;
-    if (!Component->BuildGeometryBindingPayloads(GeometryBindingPayloads, GeometryBindingsHash, GeometryBindingsError))
-    {
-        return nullptr;
-    }
-
+    FBridgeGeometryInput Input;
     FString CookCacheKey;
-    if (!BuildCookCacheKey(
-            Component->GetSourceHandle(),
-            Component->TargetId,
-            Component->InputSchema,
-            Component->InputValues,
-            CurveHash,
-            GeometryBindingsHash,
-            CookCacheKey))
+    FString Error;
+    if (!BuildGeometryInput(*Component, Input, CookCacheKey, Error))
     {
         return nullptr;
     }
 
-    const FCookedTargetCache* CachedCook = CookedTargetCaches.Find(CookCacheKey);
-    if (CachedCook == nullptr || CachedCook->DecodedInstanceBake.Prototypes.IsEmpty() || CachedCook->DecodedInstanceBake.Placements.IsEmpty())
-    {
-        return nullptr;
-    }
-
-    return &CachedCook->DecodedInstanceBake;
+    return CookedTargetCaches.Find(CookCacheKey);
 }
 

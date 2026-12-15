@@ -183,6 +183,46 @@ namespace
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGeometryNodesBridgeGeometryOutputTest,
+    "GeometryNodesBridge.Editor.GeometryOutput.PartialReplies",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FGeometryNodesBridgeGeometryOutputTest::RunTest(const FString& Parameters)
+{
+    (void)Parameters;
+    FBridgeGeometryOutput Preview;
+    Preview.Name = TEXT("Tiles");
+    Preview.PreviewMesh.Emplace().Positions.Add(FVector(100, 0, 0));
+
+    FBridgeGeometryOutput Hierarchy;
+    Hierarchy.Name = Preview.Name;
+    Hierarchy.Meshes.AddDefaulted_GetRef().PrototypeKey = TEXT("tile");
+    Hierarchy.Instances.AddDefaulted_GetRef().PrototypeIndex = 0;
+    Hierarchy.TrueInstanceCount = 1;
+
+    FBridgeGeometryOutput Cached;
+    Cached.UpdateGeometry(Hierarchy);
+    TestTrue(TEXT("Bake can arrive first"), Cached.HasInstances());
+    TestFalse(TEXT("A bake alone cannot satisfy a preview request"), Cached.PreviewMesh.IsSet());
+    Cached.UpdatePreview(Preview);
+    TestTrue(TEXT("Preview preserves existing instances"), Cached.HasInstances());
+
+    Cached = FBridgeGeometryOutput();
+    Cached.UpdatePreview(Preview);
+    TestFalse(TEXT("Preview alone cannot satisfy a hierarchy request"), Cached.HasInstances());
+    Cached.UpdateGeometry(Hierarchy);
+    TestTrue(TEXT("Bake preserves the preview"), Cached.PreviewMesh.IsSet()
+        && Cached.PreviewMesh.GetValue().Positions.Num() == 1);
+
+    Preview.Name = TEXT("Different");
+    Cached.UpdatePreview(Preview);
+    TestFalse(TEXT("Different outputs cannot share instances"), Cached.HasInstances());
+    Cached.UpdateGeometry(Hierarchy);
+    TestFalse(TEXT("Different outputs cannot share a preview"), Cached.PreviewMesh.IsSet());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FGeometryNodesBridgeEnumPropertyBagAutomationTest,
     "GeometryNodesBridge.Editor.Component.EnumPropertyBagPreservesValues",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

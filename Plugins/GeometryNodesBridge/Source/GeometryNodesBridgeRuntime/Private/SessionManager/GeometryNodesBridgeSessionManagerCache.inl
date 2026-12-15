@@ -94,57 +94,65 @@ bool FGeometryNodesBridgeSessionManager::TryApplyCachedTargetDescription(
     return true;
 }
 
-bool FGeometryNodesBridgeSessionManager::TryApplyCachedCook(UGeometryNodesBridgeComponent* Component)
+bool FGeometryNodesBridgeSessionManager::BuildGeometryInput(
+    const UGeometryNodesBridgeComponent& Component,
+    FBridgeGeometryInput& OutInput,
+    FString& OutCookCacheKey,
+    FString& OutError)
 {
-    if (!IsValid(Component))
+    OutInput = FBridgeGeometryInput();
+    OutInput.SourceHandle = Component.GetSourceHandle();
+    OutInput.TargetId = Component.TargetId;
+    if (OutInput.SourceHandle.IsEmpty() || OutInput.TargetId.IsEmpty())
+    {
+        OutError = TEXT("A source and target are required to evaluate geometry.");
+        return false;
+    }
+
+    OutInput.Schema = Component.InputSchema;
+    OutInput.Values = Component.InputValues;
+    if (Component.TargetCapabilities.bSupportsCurveOwner
+        && !Component.BuildCurveOwnerData(OutInput.OwnerCurve.Emplace(), OutInput.CurveHash))
+    {
+        OutError = TEXT("Curve-owner target requires a valid spline source.");
+        return false;
+    }
+    if (!Component.BuildGeometryBindingPayloads(OutInput.Bindings, OutInput.BindingsHash, OutError))
     {
         return false;
     }
 
-    if (Component->ShouldBypassCookCacheForAutomation())
+    TSharedRef<FJsonObject> ValuesPayload = MakeShared<FJsonObject>();
+    GeometryNodesBridge::AddInputValuesToPayload(OutInput.Schema, OutInput.Values, ValuesPayload);
+    FString SerializedValues;
+    if (!SerializeJsonObject(ValuesPayload, SerializedValues))
     {
+        OutError = TEXT("Failed to serialize Geometry Nodes inputs.");
         return false;
     }
 
-    FString CurveHash;
-    if (Component->TargetCapabilities.bSupportsCurveOwner)
-    {
-        FBridgeCurveOwnerData CurveData;
-        if (!Component->BuildCurveOwnerData(CurveData, CurveHash))
-        {
-            return false;
-        }
-    }
+    OutCookCacheKey = FString::Printf(
+        TEXT("%s%s%s%s%s%s%s%s%s"),
+        *OutInput.SourceHandle, CacheKeyDelimiter,
+        *OutInput.TargetId, CacheKeyDelimiter,
+        *SerializedValues, CacheKeyDelimiter,
+        *OutInput.CurveHash, CacheKeyDelimiter,
+        *OutInput.BindingsHash);
+    return true;
+}
 
-    TArray<FBridgeGeometryBindingPayload> GeometryBindingPayloads;
-    FString GeometryBindingsHash;
-    FString GeometryBindingsError;
-    if (!Component->BuildGeometryBindingPayloads(GeometryBindingPayloads, GeometryBindingsHash, GeometryBindingsError))
-    {
-        return false;
-    }
-
-    FString CookCacheKey;
-    if (!BuildCookCacheKey(
-            Component->GetSourceHandle(),
-            Component->TargetId,
-            Component->InputSchema,
-            Component->InputValues,
-            CurveHash,
-            GeometryBindingsHash,
-            CookCacheKey))
-    {
-        return false;
-    }
-
-    const FCookedTargetCache* CachedCook = CookedTargetCaches.Find(CookCacheKey);
-    if (CachedCook == nullptr)
+bool FGeometryNodesBridgeSessionManager::TryApplyCachedCook(
+    UGeometryNodesBridgeComponent* Component,
+    const FString& CookCacheKey)
+{
+    const FBridgeGeometryOutput* CachedCook = CookedTargetCaches.Find(CookCacheKey);
+    if (!CachedCook || !CachedCook->PreviewMesh.IsSet() || Component->ShouldBypassCookCacheForAutomation())
     {
         return false;
     }
 
     const double PreviewApplyStartSeconds = FPlatformTime::Seconds();
-    FBridgeDecodedMesh CachedDecodedMesh = CachedCook->DecodedMesh;
+    FBridgeDecodedMesh CachedDecodedMesh = CachedCook->PreviewMesh.GetValue();
     Component->ApplyDecodedMesh(MoveTemp(CachedDecodedMesh));
     const double PreviewApplyMs = (FPlatformTime::Seconds() - PreviewApplyStartSeconds) * 1000.0;
     Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Cooked, TEXT("Applied cached bridge mesh."));
@@ -170,16 +178,6 @@ bool FGeometryNodesBridgeSessionManager::TryApplyCachedCook(UGeometryNodesBridge
         AppendTimingHistoryRow(HistoryRow);
     }
     return true;
-}
-
-bool FGeometryNodesBridgeSessionManager::TryApplyCachedInstanceBake(UGeometryNodesBridgeComponent* Component)
-{
-    if (IsValid(Component) && Component->ShouldBypassCookCacheForAutomation())
-    {
-        return false;
-    }
-
-    return FindCachedInstanceBake(Component) != nullptr;
 }
 
 void FGeometryNodesBridgeSessionManager::ApplySourceCacheToComponents(

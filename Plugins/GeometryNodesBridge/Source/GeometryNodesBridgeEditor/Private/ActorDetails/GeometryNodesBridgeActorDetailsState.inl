@@ -175,7 +175,9 @@ bool FGeometryNodesBridgeActorDetails::HasCachedInstanceBakePayload() const
         return false;
     }
 
-    return FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().FindCachedInstanceBake(BridgeComponent) != nullptr;
+    const FBridgeGeometryOutput* Output =
+        FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().FindCachedGeometryOutput(BridgeComponent);
+    return Output && Output->HasInstances();
 }
 
 EVisibility FGeometryNodesBridgeActorDetails::GetSingleSelectionVisibility() const

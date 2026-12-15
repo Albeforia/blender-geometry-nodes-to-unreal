@@ -343,42 +343,19 @@ bool FGeometryNodesBridgeSessionManager::SendCookRequest(UGeometryNodesBridgeCom
         return RequestDescribeTarget(Component, Component->SchemaTargetId == Component->TargetId, true, false);
     }
 
-    FBridgeCurveOwnerData CurveOwnerData;
-    FString CurveHash;
-    if (Component->TargetCapabilities.bSupportsCurveOwner)
+    FBridgeGeometryInput Input;
+    FString CookCacheKey;
+    FString InputError;
+    if (!BuildGeometryInput(*Component, Input, CookCacheKey, InputError))
     {
-        if (!Component->BuildCurveOwnerData(CurveOwnerData, CurveHash))
-        {
-            Component->SetBridgeStatus(
-                EGeometryNodesBridgeComponentStatus::Error,
-                TEXT("Curve-owner target requires a valid spline source before it can cook."));
-            return false;
-        }
-    }
-
-    TArray<FBridgeGeometryBindingPayload> GeometryBindingPayloads;
-    FString GeometryBindingsHash;
-    FString GeometryBindingsError;
-    if (!Component->BuildGeometryBindingPayloads(GeometryBindingPayloads, GeometryBindingsHash, GeometryBindingsError))
-    {
-        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, GeometryBindingsError);
+        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, InputError);
         return false;
     }
 
-    if (TryApplyCachedCook(Component))
+    if (TryApplyCachedCook(Component, CookCacheKey))
     {
         return true;
     }
-
-    FString CookCacheKey;
-    BuildCookCacheKey(
-        SourceHandle,
-        Component->TargetId,
-        Component->InputSchema,
-        Component->InputValues,
-        CurveHash,
-        GeometryBindingsHash,
-        CookCacheKey);
 
     if (!CookCacheKey.IsEmpty())
     {
@@ -431,21 +408,7 @@ bool FGeometryNodesBridgeSessionManager::SendCookRequest(UGeometryNodesBridgeCom
 
     Component->RefreshComponentHandle();
     const FString RequestId = MakeRequestId();
-    TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
-    Payload->SetStringField(RequestIdFieldName, RequestId);
-    Payload->SetStringField(SourceHandleFieldName, SourceHandle);
-    Payload->SetStringField(TargetIdFieldName, Component->TargetId);
-    Payload->SetStringField(ComponentHandleFieldName, Component->GetComponentHandle());
-    GeometryNodesBridge::AddInputValuesToPayload(Component->InputSchema, Component->InputValues, Payload);
-    if (Component->TargetCapabilities.bSupportsCurveOwner)
-    {
-        Payload->SetStringField(CurveHashFieldName, CurveHash);
-        GeometryNodesBridge::AddCurveOwnerDataToPayload(CurveOwnerData, Payload);
-    }
-    if (!GeometryBindingPayloads.IsEmpty())
-    {
-        GeometryNodesBridge::AddGeometryBindingPayloadsToPayload(GeometryBindingPayloads, Payload);
-    }
+    TSharedRef<FJsonObject> Payload = MakeGeometryRequest(Input, RequestId, Component->GetComponentHandle());
 
     FPendingRequest PendingRequest;
     PendingRequest.Kind = EBridgeManagerRequestKind::CookTarget;
@@ -501,7 +464,18 @@ bool FGeometryNodesBridgeSessionManager::SendInstanceBakeRequest(UGeometryNodesB
         return RequestDescribeTarget(Component, Component->SchemaTargetId == Component->TargetId, false, true);
     }
 
-    if (TryApplyCachedInstanceBake(Component))
+    FBridgeGeometryInput Input;
+    FString CookCacheKey;
+    FString InputError;
+    if (!BuildGeometryInput(*Component, Input, CookCacheKey, InputError))
+    {
+        Component->bPendingInstancedBake = false;
+        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, InputError);
+        return false;
+    }
+
+    const FBridgeGeometryOutput* CachedCook = CookedTargetCaches.Find(CookCacheKey);
+    if (CachedCook && CachedCook->HasInstances() && !Component->ShouldBypassCookCacheForAutomation())
     {
         const double BakeExecuteStartSeconds = FPlatformTime::Seconds();
         const bool bBakeSucceeded = FGeometryNodesBridgeRuntimeModule::Get().ExecuteBakeBridgeComponent(Component);
@@ -544,47 +518,9 @@ bool FGeometryNodesBridgeSessionManager::SendInstanceBakeRequest(UGeometryNodesB
         return false;
     }
 
-    FBridgeCurveOwnerData CurveOwnerData;
-    FString CurveHash;
-    if (Component->TargetCapabilities.bSupportsCurveOwner)
-    {
-        if (!Component->BuildCurveOwnerData(CurveOwnerData, CurveHash))
-        {
-            Component->bPendingInstancedBake = false;
-            Component->SetBridgeStatus(
-                EGeometryNodesBridgeComponentStatus::Error,
-                TEXT("Curve-owner target requires a valid spline source before it can bake instances."));
-            return false;
-        }
-    }
-
-    TArray<FBridgeGeometryBindingPayload> GeometryBindingPayloads;
-    FString GeometryBindingsHash;
-    FString GeometryBindingsError;
-    if (!Component->BuildGeometryBindingPayloads(GeometryBindingPayloads, GeometryBindingsHash, GeometryBindingsError))
-    {
-        Component->bPendingInstancedBake = false;
-        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, GeometryBindingsError);
-        return false;
-    }
-
     Component->RefreshComponentHandle();
     const FString RequestId = MakeRequestId();
-    TSharedRef<FJsonObject> Payload = MakeShared<FJsonObject>();
-    Payload->SetStringField(RequestIdFieldName, RequestId);
-    Payload->SetStringField(SourceHandleFieldName, SourceHandle);
-    Payload->SetStringField(TargetIdFieldName, Component->TargetId);
-    Payload->SetStringField(ComponentHandleFieldName, Component->GetComponentHandle());
-    GeometryNodesBridge::AddInputValuesToPayload(Component->InputSchema, Component->InputValues, Payload);
-    if (Component->TargetCapabilities.bSupportsCurveOwner)
-    {
-        Payload->SetStringField(CurveHashFieldName, CurveHash);
-        GeometryNodesBridge::AddCurveOwnerDataToPayload(CurveOwnerData, Payload);
-    }
-    if (!GeometryBindingPayloads.IsEmpty())
-    {
-        GeometryNodesBridge::AddGeometryBindingPayloadsToPayload(GeometryBindingPayloads, Payload);
-    }
+    TSharedRef<FJsonObject> Payload = MakeGeometryRequest(Input, RequestId, Component->GetComponentHandle());
 
     FPendingRequest PendingRequest;
     PendingRequest.Kind = EBridgeManagerRequestKind::RequestInstanceBake;
@@ -595,14 +531,7 @@ bool FGeometryNodesBridgeSessionManager::SendInstanceBakeRequest(UGeometryNodesB
     PendingRequest.ScenarioId = Component->GetAutomationScenarioId();
     PendingRequest.ActionKind = Component->GetAutomationActionKind();
     PendingRequest.IterationIndex = Component->GetAutomationIterationIndex();
-    BuildCookCacheKey(
-        SourceHandle,
-        Component->TargetId,
-        Component->InputSchema,
-        Component->InputValues,
-        CurveHash,
-        GeometryBindingsHash,
-        PendingRequest.CookCacheKey);
+    PendingRequest.CookCacheKey = CookCacheKey;
     PendingRequest.SentTimeSeconds = FPlatformTime::Seconds();
     PendingRequests.Add(RequestId, MoveTemp(PendingRequest));
 

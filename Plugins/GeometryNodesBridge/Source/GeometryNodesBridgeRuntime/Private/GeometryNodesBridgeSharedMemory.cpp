@@ -44,10 +44,8 @@ namespace
         return true;
     }
 
-    bool DecodeInstanceBakePayload(const TArray<uint8>& PayloadBytes, FBridgeDecodedInstanceBake& OutInstanceBake)
+    bool DecodeInstanceBakePayload(const TArray<uint8>& PayloadBytes, FBridgeGeometryOutput& OutOutput)
     {
-        OutInstanceBake.Reset();
-
         if (PayloadBytes.Num() < static_cast<int32>(sizeof(FBridgeInstanceBakePayloadHeader)))
         {
             return false;
@@ -96,7 +94,7 @@ namespace
         const FBridgeInstanceBakePlacementRecord* PlacementRecords =
             reinterpret_cast<const FBridgeInstanceBakePlacementRecord*>(PayloadBytes.GetData() + Header->PlacementRecordsOffset);
 
-        OutInstanceBake.Prototypes.Reserve(Header->PrototypeCount);
+        OutOutput.Meshes.Reserve(Header->PrototypeCount);
         for (uint32 PrototypeIndex = 0; PrototypeIndex < Header->PrototypeCount; ++PrototypeIndex)
         {
             const FBridgeInstanceBakePrototypeRecord& Record = PrototypeRecords[PrototypeIndex];
@@ -126,8 +124,27 @@ namespace
                 return false;
             }
 
-            FBridgeInstanceBakePrototype Prototype;
-            if (!ReadUtf8String(PayloadBytes, *Header, Record.PrototypeKeyOffset, Record.PrototypeKeyLength, Prototype.PrototypeKey))
+            FBridgeMeshPrototype Prototype;
+            if (!ReadUtf8String(PayloadBytes, *Header, Record.PrototypeKeyOffset, Record.PrototypeKeyLength, Prototype.PrototypeKey)
+                || Prototype.PrototypeKey.IsEmpty())
+            {
+                return false;
+            }
+
+            if (Record.PrototypeType == static_cast<uint32>(EBridgePrototypeType::UnrealAssetReference))
+            {
+                if (Record.VertexCount || Record.IndexCount || Record.MaterialSlotCount || Record.SectionCount
+                    || !ReadUtf8String(PayloadBytes, *Header, Record.AssetIdOffset, Record.AssetIdLength, Prototype.AssetId)
+                    || Prototype.AssetId.IsEmpty())
+                {
+                    return false;
+                }
+                Prototype.Type = EBridgePrototypeType::UnrealAssetReference;
+                OutOutput.Meshes.Add(MoveTemp(Prototype));
+                continue;
+            }
+            if (Record.PrototypeType != static_cast<uint32>(EBridgePrototypeType::GeneratedMesh)
+                || Record.AssetIdLength || !Record.VertexCount || !Record.IndexCount)
             {
                 return false;
             }
@@ -216,25 +233,30 @@ namespace
                 Prototype.Mesh.Sections.Add(MoveTemp(Section));
             }
 
-            OutInstanceBake.Prototypes.Add(MoveTemp(Prototype));
+            OutOutput.Meshes.Add(MoveTemp(Prototype));
         }
 
-        OutInstanceBake.Placements.Reserve(Header->PlacementCount);
+        OutOutput.Instances.Reserve(Header->PlacementCount);
         for (uint32 PlacementIndex = 0; PlacementIndex < Header->PlacementCount; ++PlacementIndex)
         {
             const FBridgeInstanceBakePlacementRecord& Record = PlacementRecords[PlacementIndex];
-            if (!OutInstanceBake.Prototypes.IsValidIndex(static_cast<int32>(Record.PrototypeIndex)))
+            if (Record.IsDirectGeometry > 1u || !OutOutput.Meshes.IsValidIndex(static_cast<int32>(Record.PrototypeIndex)))
             {
                 return false;
             }
 
-            FBridgeInstanceBakePlacement Placement;
+            FBridgeInstance Placement;
             Placement.PrototypeIndex = static_cast<int32>(Record.PrototypeIndex);
+            Placement.bIsDirectGeometry = Record.IsDirectGeometry != 0;
+            if (!Placement.bIsDirectGeometry)
+            {
+                ++OutOutput.TrueInstanceCount;
+            }
             Placement.Transform = FTransform(
                 FQuat(Record.Rotation[0], Record.Rotation[1], Record.Rotation[2], Record.Rotation[3]),
                 FVector(Record.Translation[0], Record.Translation[1], Record.Translation[2]),
                 FVector(Record.Scale3D[0], Record.Scale3D[1], Record.Scale3D[2]));
-            OutInstanceBake.Placements.Add(MoveTemp(Placement));
+            OutOutput.Instances.Add(MoveTemp(Placement));
         }
 
         return true;
@@ -496,9 +518,9 @@ const FBridgeInstanceBakeSharedHeader* FGeometryNodesBridgeInstanceBakeSharedMem
 
 bool FGeometryNodesBridgeInstanceBakeSharedMemoryRegion::ReadInstanceBake(
     const uint32 SlotIndex,
-    FBridgeDecodedInstanceBake& OutInstanceBake) const
+    FBridgeGeometryOutput& OutOutput) const
 {
-    OutInstanceBake.Reset();
+    OutOutput = FBridgeGeometryOutput();
 
     if (SlotIndex >= GeometryNodesBridge::SharedSlotCount || Region == nullptr)
     {
@@ -541,12 +563,17 @@ bool FGeometryNodesBridgeInstanceBakeSharedMemoryRegion::ReadInstanceBake(
     PayloadBytes.SetNumUninitialized(static_cast<int32>(Slot.PayloadBytes));
     FMemory::Memcpy(PayloadBytes.GetData(), SlotBase, Slot.PayloadBytes);
 
-    if (!DecodeInstanceBakePayload(PayloadBytes, OutInstanceBake))
+    if (!DecodeInstanceBakePayload(PayloadBytes, OutOutput))
     {
         return false;
     }
 
-    OutInstanceBake.TrueInstanceCount = static_cast<int32>(Slot.TrueInstanceCount);
+    if (Slot.PrototypeCount != static_cast<uint32>(OutOutput.Meshes.Num())
+        || Slot.PlacementCount != static_cast<uint32>(OutOutput.Instances.Num())
+        || Slot.TrueInstanceCount != static_cast<uint32>(OutOutput.TrueInstanceCount))
+    {
+        return false;
+    }
     return true;
 }
 

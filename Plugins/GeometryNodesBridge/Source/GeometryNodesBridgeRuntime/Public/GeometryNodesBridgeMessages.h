@@ -10,8 +10,7 @@ struct FGeometryNodesBridgeJsonMessage
     TSharedPtr<FJsonObject> Payload;
 
     // Snapshot of the worker's double-buffered slot, owned by this reply until dispatch.
-    TSharedPtr<FBridgeDecodedMesh> Mesh;
-    TSharedPtr<FBridgeDecodedInstanceBake> InstanceBake;
+    TSharedPtr<const FBridgeGeometryOutput> GeometryOutput;
     double ReadDecodeMs = 0.0;
 };
 

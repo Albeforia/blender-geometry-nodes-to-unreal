@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "StructUtils/PropertyBag.h"
+#include "Misc/TVariant.h"
 
 #include "GeometryNodesBridgeProtocol.generated.h"
 
@@ -349,35 +350,105 @@ struct FBridgeGeometryBindingPayload
     }
 };
 
-struct FBridgeInstanceBakePrototype
+// Component-independent inputs that determine the result of one evaluation.
+// Request and component handles only route the request and are not part of its identity.
+struct FBridgeGeometryInput
 {
-    FString PrototypeKey;
-    FBridgeDecodedMesh Mesh;
-
-    void Reset()
-    {
-        PrototypeKey.Reset();
-        Mesh.Reset();
-    }
+    FString SourceHandle;
+    FString TargetId;
+    TArray<FBridgeInputSchema> Schema;
+    FInstancedPropertyBag Values;
+    TOptional<FBridgeCurveOwnerData> OwnerCurve;
+    FString CurveHash;
+    TArray<FBridgeGeometryBindingPayload> Bindings;
+    FString BindingsHash;
 };
 
-struct FBridgeInstanceBakePlacement
+// Numeric values are shared with the worker's prototype records.
+enum class EBridgePrototypeType : uint8
+{
+    GeneratedMesh = 0,
+    UnrealAssetReference = 1
+};
+
+struct FBridgeMeshPrototype
+{
+    FString PrototypeKey;
+    EBridgePrototypeType Type = EBridgePrototypeType::GeneratedMesh;
+    FBridgeDecodedMesh Mesh;
+    // Opaque Unreal binding identifier. Never load an asset path supplied by the worker.
+    FString AssetId;
+};
+
+struct FBridgeInstance
 {
     int32 PrototypeIndex = INDEX_NONE;
+    bool bIsDirectGeometry = false;
     FTransform Transform = FTransform::Identity;
 };
 
-struct FBridgeDecodedInstanceBake
+struct FBridgeCurve
 {
-    TArray<FBridgeInstanceBakePrototype> Prototypes;
-    TArray<FBridgeInstanceBakePlacement> Placements;
+    TArray<FBridgeCurveOwnerPoint> Points;
+    bool bClosedLoop = false;
+};
+
+struct FBridgePointCloud
+{
+    TArray<FVector> Positions;
+};
+
+enum class EBridgeAttributeOwner : uint8 { Mesh, Instances, Curve, PointCloud };
+enum class EBridgeAttributeDomain : uint8 { Point, Edge, Face, Corner, Curve, Instance };
+
+struct FBridgeAttribute
+{
+    FString Name;
+    EBridgeAttributeOwner Owner = EBridgeAttributeOwner::Mesh;
+    int32 OwnerIndex = INDEX_NONE; // Index in the owner's array, or INDEX_NONE for all instances.
+    EBridgeAttributeDomain Domain = EBridgeAttributeDomain::Point;
+    TVariant<TArray<float>, TArray<int32>, TArray<bool>, TArray<FVector>, TArray<FLinearColor>, TArray<FString>> Values;
+};
+
+struct FBridgeGeometryOutput
+{
+    FString Name;
+    // Preview and hierarchy are delivered independently for the same input.
+    TOptional<FBridgeDecodedMesh> PreviewMesh;
+    TArray<FBridgeMeshPrototype> Meshes;
+    TArray<FBridgeInstance> Instances;
+    TArray<FBridgeCurve> Curves;
+    TArray<FBridgePointCloud> PointClouds;
+    TArray<FBridgeAttribute> Attributes;
     int32 TrueInstanceCount = 0;
 
-    void Reset()
+    bool HasInstances() const
     {
-        Prototypes.Reset();
-        Placements.Reset();
-        TrueInstanceCount = 0;
+        return TrueInstanceCount > 0 && !Meshes.IsEmpty() && !Instances.IsEmpty();
+    }
+
+    void UpdatePreview(const FBridgeGeometryOutput& Reply)
+    {
+        if (Name != Reply.Name)
+        {
+            *this = FBridgeGeometryOutput();
+            Name = Reply.Name;
+        }
+        PreviewMesh = Reply.PreviewMesh;
+    }
+
+    void UpdateGeometry(const FBridgeGeometryOutput& Reply)
+    {
+        TOptional<FBridgeDecodedMesh> PreviousPreview;
+        if (Name == Reply.Name)
+        {
+            PreviousPreview = MoveTemp(PreviewMesh);
+        }
+        *this = Reply;
+        if (!PreviewMesh.IsSet())
+        {
+            PreviewMesh = MoveTemp(PreviousPreview);
+        }
     }
 };
 
@@ -406,7 +477,7 @@ namespace GeometryNodesBridge
     inline constexpr uint32 InstanceBakeSharedMemoryMagic = 0x42424942u;
     inline constexpr uint32 InstanceBakeSharedMemoryVersion = 1u;
     inline constexpr uint32 InstanceBakePayloadMagic = 0x42424950u;
-    inline constexpr uint32 InstanceBakePayloadVersion = 1u;
+    inline constexpr uint32 InstanceBakePayloadVersion = 2u;
     inline constexpr uint32 SharedSlotCount = 2u;
     inline constexpr uint32 SlotStatusEmpty = 0u;
     inline constexpr uint32 SlotStatusReady = 1u;
@@ -521,7 +592,10 @@ struct FBridgeInstanceBakePrototypeRecord
     uint32 IndicesBytes = 0;
     float BoundsMin[3] = {0.0f, 0.0f, 0.0f};
     float BoundsMax[3] = {0.0f, 0.0f, 0.0f};
-    uint32 Reserved[6] = {};
+    uint32 PrototypeType = 0;
+    uint32 AssetIdOffset = 0;
+    uint32 AssetIdLength = 0;
+    uint32 Reserved[3] = {};
 };
 
 struct FBridgeInstanceBakeMaterialSlotRecord
@@ -555,7 +629,7 @@ struct FBridgeInstanceBakeSectionRecord
 struct FBridgeInstanceBakePlacementRecord
 {
     uint32 PrototypeIndex = 0;
-    uint32 Reserved = 0;
+    uint32 IsDirectGeometry = 0;
     float Translation[3] = {0.0f, 0.0f, 0.0f};
     float Rotation[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     float Scale3D[3] = {1.0f, 1.0f, 1.0f};

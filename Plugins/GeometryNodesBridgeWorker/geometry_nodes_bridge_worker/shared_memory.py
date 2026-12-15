@@ -108,7 +108,10 @@ class BridgeInstanceBakePrototypeRecord(ctypes.Structure):
         ("indices_bytes", ctypes.c_uint32),
         ("bounds_min", ctypes.c_float * 3),
         ("bounds_max", ctypes.c_float * 3),
-        ("reserved", ctypes.c_uint32 * 6),
+        ("prototype_type", ctypes.c_uint32),
+        ("asset_id_offset", ctypes.c_uint32),
+        ("asset_id_length", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32 * 3),
     ]
 
 
@@ -148,7 +151,7 @@ class BridgeInstanceBakePlacementRecord(ctypes.Structure):
     _pack_ = 1
     _fields_ = [
         ("prototype_index", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
+        ("is_direct_geometry", ctypes.c_uint32),
         ("translation", ctypes.c_float * 3),
         ("rotation", ctypes.c_float * 4),
         ("scale3d", ctypes.c_float * 3),

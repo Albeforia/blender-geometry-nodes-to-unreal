@@ -388,22 +388,25 @@ void FGeometryNodesBridgeWorkerSession::SnapshotReply(FGeometryNodesBridgeJsonMe
     }
 
     const double StartSeconds = FPlatformTime::Seconds();
+    TSharedRef<FBridgeGeometryOutput> Output = MakeShared<FBridgeGeometryOutput>();
     if (Message.Type == EGeometryNodesBridgeMessageType::CookComplete)
     {
-        TSharedPtr<FBridgeDecodedMesh> Mesh = MakeShared<FBridgeDecodedMesh>();
-        if (SharedMemory.ReadMesh(Slot, *Mesh))
+        FBridgeDecodedMesh& Mesh = Output->PreviewMesh.Emplace();
+        if (!SharedMemory.ReadMesh(Slot, Mesh))
         {
-            GeometryNodesBridge::ParseCookedMeshMetadata(Message.Payload, Mesh->MaterialSlots, Mesh->Sections);
-            Message.Mesh = MoveTemp(Mesh);
+            return;
         }
+        GeometryNodesBridge::ParseCookedMeshMetadata(Message.Payload, Mesh.MaterialSlots, Mesh.Sections);
     }
-    else if (Message.Type == EGeometryNodesBridgeMessageType::InstanceBakeComplete)
+    else if (Message.Type != EGeometryNodesBridgeMessageType::InstanceBakeComplete
+        || !InstanceBakeSharedMemory.ReadInstanceBake(Slot, *Output))
     {
-        TSharedPtr<FBridgeDecodedInstanceBake> Bake = MakeShared<FBridgeDecodedInstanceBake>();
-        if (InstanceBakeSharedMemory.ReadInstanceBake(Slot, *Bake))
-        {
-            Message.InstanceBake = MoveTemp(Bake);
-        }
+        return;
+    }
+
+    if (Message.Payload->TryGetStringField(TEXT("output_name"), Output->Name) && !Output->Name.IsEmpty())
+    {
+        Message.GeometryOutput = Output;
     }
     Message.ReadDecodeMs = (FPlatformTime::Seconds() - StartSeconds) * 1000.0;
 }

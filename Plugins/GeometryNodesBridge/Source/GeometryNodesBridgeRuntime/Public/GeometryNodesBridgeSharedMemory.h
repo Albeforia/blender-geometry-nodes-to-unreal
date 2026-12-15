@@ -50,7 +50,7 @@ public:
     FBridgeInstanceBakeSharedHeader* GetHeader();
     const FBridgeInstanceBakeSharedHeader* GetHeader() const;
 
-    bool ReadInstanceBake(uint32 SlotIndex, FBridgeDecodedInstanceBake& OutInstanceBake) const;
+    bool ReadInstanceBake(uint32 SlotIndex, FBridgeGeometryOutput& OutOutput) const;
 
 private:
     bool Map(const FString& InName, bool bCreate, uint64 InTotalBytes);
