@@ -7,6 +7,7 @@ import mmap
 import os
 import sys
 import time
+from contextlib import closing
 
 from .common import (
     BRIDGE_ROOT_COLLECTION_NAME,
@@ -2348,9 +2349,21 @@ class BridgeWorker:
         raise RuntimeError(f"Unsupported message_type: {message_type}")
 
     def run(self) -> int:
-        self.pipe.connect()
-        self.send("Hello", worker="Blender", mode="mesh_auto")
+        with self.shared_memory, self.instance_memory, closing(self.pipe):
+            self.pipe.connect()
+            self.send("Hello", worker="Blender", mode="mesh_auto")
+            try:
+                return self._process_messages()
+            finally:
+                # Cached slot views keep the mesh mapping exported until released.
+                if self.shared_slot_buffers is not None:
+                    for view in self.shared_slot_buffers:
+                        view.release()
+                    self.shared_slot_buffers = None
+                for source_handle in list(self.loaded_sources):
+                    self.unload_source(source_handle)
 
+    def _process_messages(self) -> int:
         try:
             while True:
                 message = self.pipe.read_json()
@@ -2371,12 +2384,6 @@ class BridgeWorker:
         except Exception as exc:  # pylint: disable=broad-except
             self.send("Error", message=str(exc))
             return 1
-        finally:
-            for source_handle in list(self.loaded_sources.keys()):
-                self.unload_source(source_handle)
-            self.pipe.close()
-            self.shared_memory.close()
-            self.instance_memory.close()
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

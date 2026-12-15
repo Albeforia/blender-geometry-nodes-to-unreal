@@ -11,30 +11,6 @@ namespace
     constexpr TCHAR BridgeCategoryMetaKey[] = TEXT("Category");
     constexpr TCHAR BridgeToolTipMetaKey[] = TEXT("ToolTip");
 
-    const TCHAR* LexToString(const EGeometryNodesBridgeInputType Type)
-    {
-        switch (Type)
-        {
-        case EGeometryNodesBridgeInputType::Float:
-            return TEXT("Float");
-        case EGeometryNodesBridgeInputType::Integer:
-            return TEXT("Integer");
-        case EGeometryNodesBridgeInputType::Boolean:
-            return TEXT("Boolean");
-        case EGeometryNodesBridgeInputType::Vector3:
-            return TEXT("Vector3");
-        case EGeometryNodesBridgeInputType::Color:
-            return TEXT("Color");
-        case EGeometryNodesBridgeInputType::String:
-            return TEXT("String");
-        case EGeometryNodesBridgeInputType::Enum:
-            return TEXT("Enum");
-        case EGeometryNodesBridgeInputType::Unsupported:
-        default:
-            return TEXT("Unsupported");
-        }
-    }
-
     FName GetBridgeInputBagPropertyName(const FBridgeInputSchema& Entry)
     {
         return FInstancedPropertyBag::SanitizePropertyName(Entry.Id);
