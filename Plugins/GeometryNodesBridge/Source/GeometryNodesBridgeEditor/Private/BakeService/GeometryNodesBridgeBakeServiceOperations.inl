@@ -67,14 +67,22 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
             return false;
         }
 
-        // Reference resolution needs a trusted binding from the requesting component.
-        // Reject the whole bake before generating materials or spawning an actor.
-        if (InstanceBake->Meshes.ContainsByPredicate([](const FBridgeMeshPrototype& Prototype)
-            { return Prototype.Type == EBridgePrototypeType::UnrealAssetReference; }))
+        // Resolve IDs exclusively against this component before creating any packages or actors.
+        TMap<FString, UStaticMesh*> BoundMeshes;
+        for (const FBridgeMeshPrototype& Prototype : InstanceBake->Meshes)
         {
-            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error,
-                TEXT("This output contains Unreal asset references. Asset binding is not supported yet."));
-            return false;
+            if (Prototype.Type != EBridgePrototypeType::UnrealAssetReference)
+            {
+                continue;
+            }
+            UStaticMesh* Mesh = Component->FindBoundStaticMesh(Prototype.AssetId);
+            if (!IsValid(Mesh))
+            {
+                Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error,
+                    TEXT("An instanced asset no longer matches the current bindings. Request a new cook."));
+                return false;
+            }
+            BoundMeshes.Add(Prototype.AssetId, Mesh);
         }
 
         const FString SharedPrototypeMeshesFolderPath = FString::Printf(TEXT("%s/Meshes"), *BuildSharedPrototypeFolderPath(Component));
@@ -128,17 +136,24 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
                 continue;
             }
 
-            // Shared assets need a drawable default even when opened without the actor.
-            // Per-actor slot overrides belong on the HISM, never on the shared mesh.
-            TArray<UMaterialInterface*> DefaultMaterials;
-            DefaultMaterials.Init(UMaterial::GetDefaultMaterial(MD_Surface), Prototype.Mesh.MaterialSlots.Num());
-            UStaticMesh* SharedMesh = BuildOrUpdateStaticMeshAsset(
-                SharedPrototypeMeshesFolderPath,
-                FString::Printf(TEXT("SMI_%s"), *SanitizePackageSegment(Prototype.PrototypeKey)),
-                Prototype.Mesh,
-                Prototype.Mesh.MaterialSlots,
-                DefaultMaterials,
-                NewPackages);
+            const bool bIsInputAsset = Prototype.Type == EBridgePrototypeType::UnrealAssetReference;
+            UStaticMesh* SharedMesh = nullptr;
+            if (bIsInputAsset)
+            {
+                SharedMesh = BoundMeshes.FindChecked(Prototype.AssetId);
+            }
+            else
+            {
+                TArray<UMaterialInterface*> DefaultMaterials;
+                DefaultMaterials.Init(UMaterial::GetDefaultMaterial(MD_Surface), Prototype.Mesh.MaterialSlots.Num());
+                SharedMesh = BuildOrUpdateStaticMeshAsset(
+                    SharedPrototypeMeshesFolderPath,
+                    FString::Printf(TEXT("SMI_%s"), *SanitizePackageSegment(Prototype.PrototypeKey)),
+                    Prototype.Mesh,
+                    Prototype.Mesh.MaterialSlots,
+                    DefaultMaterials,
+                    NewPackages);
+            }
             if (SharedMesh == nullptr)
             {
                 if (UWorld* World = BakedActor->GetWorld())
@@ -153,6 +168,7 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
             PrototypeReference.SourceScopeKey = SourceScopeKey;
             PrototypeReference.PrototypeKey = Prototype.PrototypeKey;
             PrototypeReference.Mesh = SharedMesh;
+            PrototypeReference.bIsInputAsset = bIsInputAsset;
             PrototypeReferences.Add(MoveTemp(PrototypeReference));
 
             const TArray<FTransform>* InstanceTransforms = PlacementsByPrototypeIndex.Find(PrototypeIndex);
@@ -180,6 +196,18 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
             HismComponent->SetMobility(GetSourceMobility(Component));
             HismComponent->SetCanEverAffectNavigation(false);
             HismComponent->SetStaticMesh(SharedMesh);
+            if (bIsInputAsset)
+            {
+                // Leave native material slots inherited unless the artist supplied an override.
+                for (int32 Index = 0; Index < SharedMesh->GetStaticMaterials().Num(); ++Index)
+                {
+                    const FString SlotId = FString::Printf(TEXT("UE_%s_%d"), *Prototype.AssetId, Index);
+                    if (UMaterialInterface* Override = Component->FindOverrideMaterialBySlotId(SlotId))
+                    {
+                        HismComponent->SetMaterial(Index, Override);
+                    }
+                }
+            }
             for (int32 SlotIndex = 0; SlotIndex < Prototype.Mesh.MaterialSlots.Num(); ++SlotIndex)
             {
                 const FBridgeMaterialSlotDescriptor& Slot = Prototype.Mesh.MaterialSlots[SlotIndex];
@@ -203,9 +231,9 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
         Component->SetBridgeStatus(
             EGeometryNodesBridgeComponentStatus::Cooked,
             FString::Printf(
-                TEXT("Baked %d shared prototype meshes across %d instances."),
+                TEXT("Baked %d prototype meshes across %d placements (%d native assets)."),
                 Component->BakedPrototypeMeshes.Num(),
-                InstanceBake->Instances.Num()));
+                InstanceBake->Instances.Num(), BoundMeshes.Num()));
     }
 
     if (bWasShowingBakedOutput)

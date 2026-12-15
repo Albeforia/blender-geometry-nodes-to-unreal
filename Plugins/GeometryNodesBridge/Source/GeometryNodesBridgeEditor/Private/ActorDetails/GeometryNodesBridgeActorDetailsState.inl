@@ -454,7 +454,7 @@ FText FGeometryNodesBridgeActorDetails::GetParametersHintText() const
     {
         if (!BridgeComponent->GeometryInputDescriptors.IsEmpty())
         {
-            return FText::FromString(TEXT("This target does not expose scalar inputs. Optional reference actor overrides are available in Setup."));
+            return FText::FromString(TEXT("This target does not expose scalar inputs. Geometry inputs are available in Setup."));
         }
 
         return FText::FromString(TEXT("This target does not expose any editable inputs."));
@@ -582,7 +582,7 @@ FText FGeometryNodesBridgeActorDetails::GetBakeModeDescriptionText() const
     if (BridgeComponent->BakeOutputMode == EGeometryNodesBridgeBakeOutputMode::InstancedHierarchy)
     {
         return FText::FromString(FString::Printf(
-            TEXT("InstancedHierarchy preserves recoverable repeated elements as HISM output and shares prototype meshes across duplicate actors using the same blend source and target.%s"),
+            TEXT("Instanced Hierarchy reuses bound Static Mesh assets for preserved instances and creates shared meshes for generated geometry.%s"),
             MaterialsSharingText));
     }
 
@@ -602,7 +602,7 @@ FText FGeometryNodesBridgeActorDetails::GetInstancedBakeNoteText() const
     if (!BridgeComponent->BakedPrototypeMeshes.IsEmpty())
     {
         return FText::Format(
-            FText::FromString(TEXT("This actor currently references {0} shared prototype mesh(es) from the last instanced bake.")),
+            FText::FromString(TEXT("This actor currently references {0} prototype mesh(es) from the last instanced bake.")),
             FText::AsNumber(BridgeComponent->BakedPrototypeMeshes.Num()));
     }
 
@@ -630,7 +630,7 @@ FText FGeometryNodesBridgeActorDetails::GetOutputsSummaryText() const
     if (!BridgeComponent->BakedPrototypeMeshes.IsEmpty())
     {
         return FText::Format(
-            FText::FromString(TEXT("Instanced bake output is active. This actor has a baked actor reference, {0} shared prototype mesh(es), and {1} generated bake material(s).")),
+            FText::FromString(TEXT("Instanced bake output is active. This actor has a baked actor reference, {0} prototype mesh(es), and {1} generated bake material(s).")),
             FText::AsNumber(BridgeComponent->BakedPrototypeMeshes.Num()),
             FText::AsNumber(BridgeComponent->GeneratedBakeMaterials.Num()));
     }

@@ -17,6 +17,7 @@
 #include "Materials/MaterialInterface.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
+#include "Containers/StringConv.h"
 #include "Modules/ModuleManager.h"
 #include "ProceduralMeshComponent.h"
 #include "StaticMeshResources.h"
@@ -74,6 +75,74 @@ namespace
         }
 
         return FMD5::HashAnsiString(*SerializedCurve);
+    }
+
+    FString GetBridgeAssetId(const UStaticMesh& Mesh)
+    {
+        FString Identity = Mesh.GetPathName();
+#if WITH_EDITORONLY_DATA
+        if (const FStaticMeshRenderData* Data = Mesh.GetRenderData())
+        {
+            Identity += TEXT("|") + Data->DerivedDataKey;
+        }
+#endif
+        // Hash the full Unicode identity, including the render revision for cache invalidation.
+        const FTCHARToUTF8 Bytes(*Identity);
+        return FMD5::HashBytes(reinterpret_cast<const uint8*>(Bytes.Get()), Bytes.Length());
+    }
+
+    bool CaptureAssetProxy(const UStaticMesh& Mesh, FBridgeAssetProxy& Proxy)
+    {
+        const FStaticMeshRenderData* Data = Mesh.GetRenderData();
+        if (!Data || Data->LODResources.IsEmpty())
+        {
+            return false;
+        }
+        const FStaticMeshLODResources& LOD = Data->LODResources[0];
+        const auto& Positions = LOD.VertexBuffers.PositionVertexBuffer;
+        const auto& Vertices = LOD.VertexBuffers.StaticMeshVertexBuffer;
+        const uint32 Count = Positions.GetNumVertices();
+        const FIndexArrayView Indices = LOD.IndexBuffer.GetArrayView();
+        if (!Count || !Positions.GetVertexData() || Indices.Num() < 3 || Indices.Num() % 3 != 0
+            || (Vertices.GetNumTexCoords() && (!Vertices.GetTexCoordData() || Vertices.GetNumVertices() != Count)))
+        {
+            return false;
+        }
+
+        Proxy.Positions.Reserve(Count);
+        Proxy.UV0.Reserve(Count);
+        for (uint32 Index = 0; Index < Count; ++Index)
+        {
+            Proxy.Positions.Add(Positions.VertexPosition(Index));
+            Proxy.UV0.Add(Vertices.GetNumTexCoords() ? Vertices.GetVertexUV(Index, 0) : FVector2f::ZeroVector);
+        }
+        Proxy.Indices.Reserve(Indices.Num());
+        for (int32 Index = 0; Index < Indices.Num(); ++Index)
+        {
+            Proxy.Indices.Add(Indices[Index]);
+        }
+        for (const FStaticMaterial& Material : Mesh.GetStaticMaterials())
+        {
+            Proxy.SlotNames.Add(Material.MaterialSlotName.ToString());
+        }
+        if (Proxy.SlotNames.IsEmpty())
+        {
+            Proxy.SlotNames.Add(TEXT("Default"));
+        }
+        Proxy.TriangleSlots.Init(0, Indices.Num() / 3);
+        for (const FStaticMeshSection& Section : LOD.Sections)
+        {
+            if (!Proxy.SlotNames.IsValidIndex(Section.MaterialIndex)
+                || Section.FirstIndex / 3 + Section.NumTriangles > static_cast<uint32>(Proxy.TriangleSlots.Num()))
+            {
+                return false;
+            }
+            for (uint32 Face = 0; Face < Section.NumTriangles; ++Face)
+            {
+                Proxy.TriangleSlots[Section.FirstIndex / 3 + Face] = Section.MaterialIndex;
+            }
+        }
+        return true;
     }
 
     bool IsGeometrySourceKindAllowed(
@@ -375,6 +444,14 @@ const FBridgeGeometryInputDescriptor* UGeometryNodesBridgeComponent::FindGeometr
 EGeometryNodesBridgeGeometrySourceKind UGeometryNodesBridgeComponent::GetDefaultGeometryBindingSourceKind(
     const FBridgeGeometryInputDescriptor& Descriptor) const
 {
+    for (const auto Kind : { EGeometryNodesBridgeGeometrySourceKind::StaticMeshAsset,
+        EGeometryNodesBridgeGeometrySourceKind::StaticMeshCollection })
+    {
+        if (Descriptor.AllowedSourceKinds.Contains(Kind))
+        {
+            return Kind;
+        }
+    }
     if (Descriptor.AllowedSourceKinds.Contains(EGeometryNodesBridgeGeometrySourceKind::EmbeddedSpline))
     {
         return EGeometryNodesBridgeGeometrySourceKind::EmbeddedSpline;
@@ -419,14 +496,14 @@ EGeometryNodesBridgeGeometrySourceKind UGeometryNodesBridgeComponent::GetEffecti
 void UGeometryNodesBridgeComponent::RebuildGeometryBindings(const bool bPreserveExistingValues)
 {
     TMap<FString, FGeometryNodesBridgeGeometryBinding> ExistingBindings;
-    if (bPreserveExistingValues)
+    for (const FGeometryNodesBridgeGeometryBinding& ExistingBinding : GeometryBindings)
     {
-        for (const FGeometryNodesBridgeGeometryBinding& ExistingBinding : GeometryBindings)
+        // SchemaTargetId is transient. A map reload can rebuild the schema from scratch
+        // while the matching asset bindings are still serialized on the actor.
+        if (!ExistingBinding.InputId.IsEmpty() && (bPreserveExistingValues
+            || ExistingBinding.StaticMeshAsset || !ExistingBinding.StaticMeshCollection.IsEmpty()))
         {
-            if (!ExistingBinding.InputId.IsEmpty())
-            {
-                ExistingBindings.Add(ExistingBinding.InputId, ExistingBinding);
-            }
+            ExistingBindings.Add(ExistingBinding.InputId, ExistingBinding);
         }
     }
 
@@ -453,6 +530,14 @@ void UGeometryNodesBridgeComponent::RebuildGeometryBindings(const bool bPreserve
             Binding.ComponentReference = FComponentReference();
         }
 
+        if (!IsGeometrySourceKindAllowed(Descriptor, EGeometryNodesBridgeGeometrySourceKind::StaticMeshAsset))
+        {
+            Binding.StaticMeshAsset = nullptr;
+        }
+        if (!IsGeometrySourceKindAllowed(Descriptor, EGeometryNodesBridgeGeometrySourceKind::StaticMeshCollection))
+        {
+            Binding.StaticMeshCollection.Reset();
+        }
         NewBindings.Add(MoveTemp(Binding));
     }
 
@@ -537,6 +622,9 @@ void UGeometryNodesBridgeComponent::PostEditChangeProperty(FPropertyChangedEvent
     if (ChangedPropertyName == GET_MEMBER_NAME_CHECKED(UGeometryNodesBridgeComponent, GeometryBindings))
     {
         NormalizeGeometryBindings();
+        // A failed or pending recook must not bake the previous asset selection.
+        bHasValidCookedMesh = false;
+        SetShowingBakedOutput(false);
         RefreshObservedSplineComponents();
         FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().ReleaseComponentState(this);
         ApplyCurveOwnerDescription(TargetId, TargetCapabilities, true);
@@ -1209,11 +1297,40 @@ void UGeometryNodesBridgeComponent::ApplyDecodedMesh(FBridgeDecodedMesh&& Decode
     }
 }
 
+UStaticMesh* UGeometryNodesBridgeComponent::FindBoundStaticMesh(const FString& AssetId) const
+{
+    for (const FGeometryNodesBridgeGeometryBinding& Binding : GeometryBindings)
+    {
+        const auto Kind = GetEffectiveGeometryBindingSourceKind(Binding.InputId);
+        if (Kind == EGeometryNodesBridgeGeometrySourceKind::StaticMeshAsset && Binding.StaticMeshAsset
+            && GetBridgeAssetId(*Binding.StaticMeshAsset) == AssetId)
+        {
+            return Binding.StaticMeshAsset.Get();
+        }
+        if (Kind == EGeometryNodesBridgeGeometrySourceKind::StaticMeshCollection)
+        {
+            for (UStaticMesh* Mesh : Binding.StaticMeshCollection)
+            {
+                if (Mesh && GetBridgeAssetId(*Mesh) == AssetId)
+                {
+                    return Mesh;
+                }
+            }
+        }
+    }
+    return nullptr;
+}
+
 bool UGeometryNodesBridgeComponent::BuildGeometryBindingPayloads(
     TArray<FBridgeGeometryBindingPayload>& OutBindingPayloads,
     FString& OutBindingPayloadHash,
-    FString& OutErrorMessage) const
+    FString& OutErrorMessage,
+    TMap<FString, FBridgeAssetProxy>* OutAssetProxies) const
 {
+    if (OutAssetProxies)
+    {
+        OutAssetProxies->Reset();
+    }
     OutBindingPayloads.Reset();
     OutBindingPayloadHash.Reset();
     OutErrorMessage.Reset();
@@ -1231,6 +1348,53 @@ bool UGeometryNodesBridgeComponent::BuildGeometryBindingPayloads(
             || SourceKind == EGeometryNodesBridgeGeometrySourceKind::EmbeddedSpline
             || SourceKind == EGeometryNodesBridgeGeometrySourceKind::SplineComponent)
         {
+            continue;
+        }
+
+        if (SourceKind == EGeometryNodesBridgeGeometrySourceKind::StaticMeshAsset
+            || SourceKind == EGeometryNodesBridgeGeometrySourceKind::StaticMeshCollection)
+        {
+            FBridgeGeometryBindingPayload Payload;
+            Payload.InputId = Binding.InputId;
+            Payload.SourceKind = SourceKind;
+            const auto AddAsset = [&](UStaticMesh* Mesh)
+            {
+                if (!Mesh)
+                {
+                    return true; // Empty pickers keep the Blender default.
+                }
+                const FString AssetId = GetBridgeAssetId(*Mesh);
+                if (OutAssetProxies && !OutAssetProxies->Contains(AssetId)
+                    && !CaptureAssetProxy(*Mesh, OutAssetProxies->Add(AssetId)))
+                {
+                    OutErrorMessage = FString::Printf(TEXT("Cannot read LOD0 for '%s' on input '%s'."),
+                        *Mesh->GetName(), *Descriptor->Label);
+                    return false;
+                }
+                Payload.AssetIds.Add(AssetId);
+                return true;
+            };
+            if (SourceKind == EGeometryNodesBridgeGeometrySourceKind::StaticMeshAsset)
+            {
+                if (!AddAsset(Binding.StaticMeshAsset.Get()))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                for (UStaticMesh* Mesh : Binding.StaticMeshCollection)
+                {
+                    if (!AddAsset(Mesh))
+                    {
+                        return false;
+                    }
+                }
+            }
+            if (!Payload.AssetIds.IsEmpty())
+            {
+                OutBindingPayloads.Add(MoveTemp(Payload));
+            }
             continue;
         }
 

@@ -81,7 +81,9 @@ enum class EGeometryNodesBridgeGeometrySourceKind : uint8
     None,
     StaticMeshComponent,
     SplineComponent,
-    EmbeddedSpline
+    EmbeddedSpline,
+    StaticMeshAsset,
+    StaticMeshCollection
 };
 
 USTRUCT(BlueprintType)
@@ -334,12 +336,24 @@ struct FBridgeMeshInputData
     }
 };
 
+// One local-space LOD0 proxy per distinct asset in the request. Bindings retain
+// their order (including repeated entries), independent of this table.
+struct FBridgeAssetProxy
+{
+    TArray<FVector3f> Positions;
+    TArray<FVector2f> UV0;
+    TArray<uint32> Indices;
+    TArray<int32> TriangleSlots;
+    TArray<FString> SlotNames;
+};
+
 struct FBridgeGeometryBindingPayload
 {
     FString InputId;
     EGeometryNodesBridgeGeometrySourceKind SourceKind = EGeometryNodesBridgeGeometrySourceKind::None;
     FBridgeCurveOwnerData CurveData;
     FBridgeMeshInputData MeshData;
+    TArray<FString> AssetIds;
 
     void Reset()
     {
@@ -347,6 +361,7 @@ struct FBridgeGeometryBindingPayload
         SourceKind = EGeometryNodesBridgeGeometrySourceKind::None;
         CurveData.Reset();
         MeshData.Reset();
+        AssetIds.Reset();
     }
 };
 
@@ -362,6 +377,7 @@ struct FBridgeGeometryInput
     FString CurveHash;
     TArray<FBridgeGeometryBindingPayload> Bindings;
     FString BindingsHash;
+    TMap<FString, FBridgeAssetProxy> AssetProxies;
 };
 
 // Numeric values are shared with the worker's prototype records.

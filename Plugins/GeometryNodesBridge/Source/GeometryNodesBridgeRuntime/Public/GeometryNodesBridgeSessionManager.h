@@ -116,7 +116,8 @@ private:
         const UGeometryNodesBridgeComponent& Component,
         FBridgeGeometryInput& OutInput,
         FString& OutCookCacheKey,
-        FString& OutError);
+        FString& OutError,
+        bool bCaptureAssetProxies = true);
     bool TryApplyCachedCook(UGeometryNodesBridgeComponent* Component, const FString& CookCacheKey);
     void RestartSessionForResize(UGeometryNodesBridgeComponent* RetryComponent, EBridgeManagerRequestKind RetryKind, uint64 RequiredSlotBytes);
     FString MakeTrackedComponentStateKey(const UGeometryNodesBridgeComponent* Component) const;

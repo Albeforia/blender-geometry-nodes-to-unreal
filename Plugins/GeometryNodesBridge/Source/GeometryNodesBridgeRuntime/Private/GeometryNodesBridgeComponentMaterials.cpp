@@ -117,8 +117,29 @@ void UGeometryNodesBridgeComponent::ApplyPreviewMaterials()
 
     for (const FBridgeMeshSectionDescriptor& Section : LastCookedMesh.Sections)
     {
-        PreviewMeshComponent->SetMaterial(Section.SectionIndex, FindOverrideMaterialBySlotId(Section.SlotId));
+        PreviewMeshComponent->SetMaterial(Section.SectionIndex, ResolveSlotMaterial(Section.SlotId));
     }
+}
+
+UMaterialInterface* UGeometryNodesBridgeComponent::ResolveSlotMaterial(const FString& SlotId) const
+{
+    if (UMaterialInterface* Override = FindOverrideMaterialBySlotId(SlotId))
+    {
+        return Override;
+    }
+
+    FString AssetId;
+    FString SlotIndex;
+    if (SlotId.StartsWith(TEXT("UE_")) && SlotId.Mid(3).Split(TEXT("_"), &AssetId, &SlotIndex))
+    {
+        int32 Index;
+        UStaticMesh* Mesh = FindBoundStaticMesh(AssetId);
+        if (Mesh && LexTryParseString(Index, *SlotIndex) && Mesh->GetStaticMaterials().IsValidIndex(Index))
+        {
+            return Mesh->GetMaterial(Index);
+        }
+    }
+    return nullptr;
 }
 
 UMaterialInterface* UGeometryNodesBridgeComponent::FindOverrideMaterialBySlotId(const FString& SlotId) const

@@ -477,6 +477,27 @@ namespace
         return bShrinkApplied;
     }
 
+    // A previously generated mesh may itself be selected as an input on a bridge actor.
+    bool IsBoundInputMesh(const UStaticMesh* Mesh)
+    {
+        for (TObjectIterator<UGeometryNodesBridgeComponent> It; It; ++It)
+        {
+            if (!IsValid(*It) || It->HasAnyFlags(RF_ClassDefaultObject))
+            {
+                continue;
+            }
+            for (const FGeometryNodesBridgeGeometryBinding& Binding : It->GeometryBindings)
+            {
+                if (Binding.StaticMeshAsset.Get() == Mesh || Binding.StaticMeshCollection.ContainsByPredicate(
+                    [Mesh](const TObjectPtr<UStaticMesh>& Entry) { return Entry.Get() == Mesh; }))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     UStaticMesh* BuildOrUpdateStaticMeshAsset(
         const FString& MeshesFolderPath,
         const FString& MeshAssetName,
@@ -486,6 +507,11 @@ namespace
         FNewBridgeBakePackages& NewPackages)
     {
         UStaticMesh* StaticMesh = LoadAssetByPath<UStaticMesh>(MeshesFolderPath, MeshAssetName);
+        if (StaticMesh && IsBoundInputMesh(StaticMesh))
+        {
+            UE_LOG(LogGeometryNodesBridgeBake, Error, TEXT("Cannot overwrite a bound input mesh '%s'."), *StaticMesh->GetPathName());
+            return nullptr;
+        }
         const bool bNewMesh = StaticMesh == nullptr;
         if (bNewMesh)
         {
@@ -703,24 +729,6 @@ namespace
         }
     }
 
-    UMaterialInterface* FindMaterialOverrideBySlotId(const UGeometryNodesBridgeComponent* Component, const FString& SlotId)
-    {
-        if (Component == nullptr)
-        {
-            return nullptr;
-        }
-
-        for (const FGeometryNodesBridgeMaterialOverride& Entry : Component->MaterialOverrides)
-        {
-            if (Entry.SlotId == SlotId)
-            {
-                return Entry.Material;
-            }
-        }
-
-        return nullptr;
-    }
-
     bool ResolveMaterialsForSlots(
         UGeometryNodesBridgeComponent* Component,
         const TArray<FBridgeMaterialSlotDescriptor>& Slots,
@@ -740,7 +748,7 @@ namespace
                 continue;
             }
 
-            if (UMaterialInterface* OverrideMaterial = FindMaterialOverrideBySlotId(Component, Slot.SlotId))
+            if (UMaterialInterface* OverrideMaterial = Component->ResolveSlotMaterial(Slot.SlotId))
             {
                 OutResolution.MaterialsBySlotId.Add(Slot.SlotId, OverrideMaterial);
                 continue;
@@ -1041,7 +1049,7 @@ namespace
         TArray<UObject*> AssetsToDelete;
         if (UStaticMesh* PreviousStaticMesh = PreviousOutput.StaticMesh.LoadSynchronous())
         {
-            if (PreviousStaticMesh != Component->BakedStaticMesh.LoadSynchronous())
+            if (PreviousStaticMesh != Component->BakedStaticMesh.LoadSynchronous() && !IsBoundInputMesh(PreviousStaticMesh))
             {
                 AssetsToDelete.AddUnique(PreviousStaticMesh);
             }
@@ -1098,7 +1106,7 @@ namespace
         for (const FGeometryNodesBridgeBakedPrototypeMeshReference& PrototypeReference : PreviousOutput.PrototypeMeshes)
         {
             const FSoftObjectPath MeshPath = PrototypeReference.Mesh.ToSoftObjectPath();
-            if (!MeshPath.IsValid() || CurrentPrototypeMeshPaths.Contains(MeshPath))
+            if (PrototypeReference.bIsInputAsset || !MeshPath.IsValid() || CurrentPrototypeMeshPaths.Contains(MeshPath))
             {
                 continue;
             }
@@ -1118,7 +1126,10 @@ namespace
 
             if (UStaticMesh* Mesh = PrototypeReference.Mesh.LoadSynchronous())
             {
-                AssetsToDelete.AddUnique(Mesh);
+                if (!IsBoundInputMesh(Mesh))
+                {
+                    AssetsToDelete.AddUnique(Mesh);
+                }
             }
         }
 

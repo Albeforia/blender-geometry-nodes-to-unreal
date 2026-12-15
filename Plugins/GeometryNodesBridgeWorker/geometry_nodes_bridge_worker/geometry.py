@@ -17,12 +17,16 @@ class BridgeGeometryInput:
     values: dict[str, object]
     owner_curve: dict[str, object]
     bindings: list[dict[str, object]]
+    asset_proxies: dict[str, dict] = field(default_factory=dict)
 
     @classmethod
     def from_payload(cls, payload: dict) -> BridgeGeometryInput:
         values = payload.get("values", {})
         curve = payload.get("owner_curve", {})
         bindings = payload.get("geometry_bindings", [])
+        proxies = payload.get("asset_proxies", {})
+        if not isinstance(proxies, dict):
+            raise ValueError("Expected an object for asset_proxies")
         if not isinstance(values, dict) or not isinstance(curve, dict):
             raise ValueError("Expected objects for values and owner_curve")
         if not isinstance(bindings, list) or not all(isinstance(item, dict) for item in bindings):
@@ -31,7 +35,7 @@ class BridgeGeometryInput:
             str(payload.get("source_handle") or "").strip(),
             str(payload.get("target_id") or "").strip(),
             str(payload.get("component_handle") or "").strip(),
-            values, curve, bindings,
+            values, curve, bindings, proxies,
         )
 
 
@@ -46,8 +50,9 @@ class BridgeMeshPrototype:
     asset_id: str = ""
 
     def __post_init__(self):
-        if (self.buffers is not None) == bool(self.asset_id):
-            raise ValueError("A prototype requires either mesh buffers or an Unreal asset ID")
+        # Native references keep proxy buffers for the flattened preview and shear fallback.
+        if self.buffers is None and not self.asset_id:
+            raise ValueError("A prototype requires mesh buffers or an Unreal asset ID")
 
     @property
     def type(self) -> PrototypeType:
@@ -99,7 +104,8 @@ class BridgeGeometryOutput:
 class GeometryTraversal:
     """Keep each mesh in local space and return (mesh index, local transform) placements."""
 
-    def __init__(self, depsgraph, extract_mesh, output: BridgeGeometryOutput):
+    def __init__(self, depsgraph, extract_mesh, output: BridgeGeometryOutput, asset_references=None):
+        self.asset_references = asset_references or {}
         self.depsgraph = depsgraph
         self.extract_mesh = extract_mesh
         self.output = output
@@ -143,8 +149,15 @@ class GeometryTraversal:
             self._collection_members(ref, depth, offset, parts)
         elif isinstance(ref, bpy.types.Object):
             obj = ref if ref.is_evaluated else ref.evaluated_get(self.depsgraph)
-            # A GN object reference already has its placement in instance_transform.
-            if obj.type == "EMPTY" and obj.instance_type == "COLLECTION":
+            # Only a surviving object reference is eligible. Never infer identity from a
+            # mesh name, geometry hash or material on realized or modified geometry.
+            asset_id = self.asset_references.get(obj.original)
+            if asset_id:
+                # The unmodified proxy owns its mesh until the evaluation scope ends.
+                buffers = self.extract_mesh(obj.original.data)
+                parts.append(BridgeInstance(len(self.output.meshes), None))
+                self.output.meshes.append(BridgeMeshPrototype(buffers=buffers, asset_id=asset_id))
+            elif obj.type == "EMPTY" and obj.instance_type == "COLLECTION":
                 parts = self._reference_parts(obj.instance_collection, depth + 1)
             elif obj.type in SUPPORTED_OBJECT_TYPES:
                 parts = self.collect(obj.evaluated_geometry(), depth)

@@ -491,6 +491,32 @@ namespace
         {
             GeometryNodesBridge::AddGeometryBindingPayloadsToPayload(Input.Bindings, Payload);
         }
+        if (!Input.AssetProxies.IsEmpty())
+        {
+            // Windows little-endian float32 vectors and 32-bit indices, once per distinct asset.
+            const auto Encode = [](const auto& Buffer)
+            {
+                return FBase64::Encode(reinterpret_cast<const uint8*>(Buffer.GetData()), static_cast<uint32>(Buffer.Num() * sizeof(Buffer[0])));
+            };
+            TSharedRef<FJsonObject> Proxies = MakeShared<FJsonObject>();
+            for (const auto& Entry : Input.AssetProxies)
+            {
+                const FBridgeAssetProxy& Proxy = Entry.Value;
+                TSharedRef<FJsonObject> Object = MakeShared<FJsonObject>();
+                Object->SetStringField(TEXT("positions"), Encode(Proxy.Positions));
+                Object->SetStringField(TEXT("uv0"), Encode(Proxy.UV0));
+                Object->SetStringField(TEXT("indices"), Encode(Proxy.Indices));
+                Object->SetStringField(TEXT("triangle_slots"), Encode(Proxy.TriangleSlots));
+                TArray<TSharedPtr<FJsonValue>> Names;
+                for (const FString& Name : Proxy.SlotNames)
+                {
+                    Names.Add(MakeShared<FJsonValueString>(Name));
+                }
+                Object->SetArrayField(TEXT("slot_names"), Names);
+                Proxies->SetObjectField(Entry.Key, Object);
+            }
+            Payload->SetObjectField(TEXT("asset_proxies"), Proxies);
+        }
         return Payload;
     }
 

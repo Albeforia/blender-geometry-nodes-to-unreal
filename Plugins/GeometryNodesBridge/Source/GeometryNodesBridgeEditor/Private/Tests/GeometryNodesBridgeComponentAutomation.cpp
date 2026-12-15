@@ -37,9 +37,10 @@ struct FGeometryNodesBridgeComponentTestAccess
         const UGeometryNodesBridgeComponent* Component,
         TArray<FBridgeGeometryBindingPayload>& OutBindingPayloads,
         FString& OutBindingPayloadHash,
-        FString& OutErrorMessage)
+        FString& OutErrorMessage,
+        TMap<FString, FBridgeAssetProxy>* OutProxies = nullptr)
     {
-        return Component->BuildGeometryBindingPayloads(OutBindingPayloads, OutBindingPayloadHash, OutErrorMessage);
+        return Component->BuildGeometryBindingPayloads(OutBindingPayloads, OutBindingPayloadHash, OutErrorMessage, OutProxies);
     }
 
     static UProceduralMeshComponent* EnsurePreviewMeshComponent(UGeometryNodesBridgeComponent* Component)
@@ -180,6 +181,67 @@ namespace
 
         return Descriptor;
     }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGeometryNodesBridgeNativeAssetsTest,
+    "GeometryNodesBridge.Editor.Component.NativeAssets",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FGeometryNodesBridgeNativeAssetsTest::RunTest(const FString& Parameters)
+{
+    (void)Parameters;
+    UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+    UStaticMesh* Sphere = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere"));
+    if (!TestNotNull(TEXT("Cube available"), Cube) || !TestNotNull(TEXT("Sphere available"), Sphere))
+    {
+        return false;
+    }
+
+    using FAccess = FGeometryNodesBridgeComponentTestAccess;
+    UGeometryNodesBridgeComponent* Component = NewObject<UGeometryNodesBridgeComponent>();
+    Component->GeometryInputDescriptors = {
+        MakeGeometryDescriptor(TEXT("Object"), TEXT("Rock"), {EGeometryNodesBridgeGeometrySourceKind::StaticMeshAsset}),
+        MakeGeometryDescriptor(TEXT("Collection"), TEXT("Trees"), {EGeometryNodesBridgeGeometrySourceKind::StaticMeshCollection}),
+    };
+    FAccess::RebuildGeometryBindings(Component, false);
+    TArray<FBridgeGeometryBindingPayload> Bindings;
+    TMap<FString, FBridgeAssetProxy> Proxies;
+    FString Key;
+    FString Error;
+    const auto Capture = [&]()
+    {
+        return FAccess::BuildGeometryBindingPayloads(Component, Bindings, Key, Error, &Proxies);
+    };
+    TestTrue(TEXT("Empty asset pickers preserve Blender defaults"), Capture() && Bindings.IsEmpty());
+    Component->GeometryBindings[0].StaticMeshAsset = Cube;
+    Component->GeometryBindings[1].StaticMeshCollection = { Sphere, Cube, Sphere };
+    FAccess::RebuildGeometryBindings(Component, false);
+    if (!Capture() || Bindings.Num() != 2 || Bindings[0].AssetIds.Num() != 1 || Bindings[1].AssetIds.Num() != 3)
+    {
+        AddError(FString::Printf(TEXT("Failed to capture saved asset bindings. %s"), *Error));
+        return false;
+    }
+
+    const FString CubeId = Bindings[0].AssetIds[0];
+    TestEqual(TEXT("Repeated assets share proxy buffers"), Proxies.Num(), 2);
+    TestTrue(TEXT("Collection preserves order and duplicates"), Bindings[1].AssetIds[1] == CubeId
+        && Bindings[1].AssetIds[0] == Bindings[1].AssetIds[2] && Bindings[1].AssetIds[0] != CubeId);
+    TestTrue(TEXT("Native reference resolves to the original asset"), Component->FindBoundStaticMesh(CubeId) == Cube);
+    TestNull(TEXT("Arbitrary asset paths cannot be resolved"), Component->FindBoundStaticMesh(Cube->GetPathName()));
+    TestTrue(TEXT("Preview inherits original material"),
+        Component->ResolveSlotMaterial(FString::Printf(TEXT("UE_%s_0"), *CubeId)) == Cube->GetMaterial(0));
+    const FBridgeAssetProxy* Proxy = Proxies.Find(CubeId);
+    TestTrue(TEXT("Proxy includes UVs and triangle slot mapping"), Proxy && !Proxy->Positions.IsEmpty()
+        && Proxy->UV0.Num() == Proxy->Positions.Num() && Proxy->TriangleSlots.Num() * 3 == Proxy->Indices.Num());
+
+    const FString PreviousKey = Key;
+    Component->GeometryBindings[1].StaticMeshCollection.Swap(0, 1);
+    TestTrue(TEXT("Reordering the collection changes the cache key"), Capture() && PreviousKey != Key);
+    Component->GeometryBindings[0].StaticMeshAsset = nullptr;
+    Component->GeometryBindings[1].StaticMeshCollection.Reset();
+    TestNull(TEXT("Removed assets cannot be resolved"), Component->FindBoundStaticMesh(CubeId));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

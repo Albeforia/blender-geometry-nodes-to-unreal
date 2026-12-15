@@ -56,6 +56,9 @@ struct FGeometryNodesBridgeBakedPrototypeMeshReference
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Bake")
     TSoftObjectPtr<UStaticMesh> Mesh;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Bake")
+    bool bIsInputAsset = false;
 };
 
 USTRUCT(BlueprintType)
@@ -71,4 +74,10 @@ struct FGeometryNodesBridgeGeometryBinding
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Geometry")
     FComponentReference ComponentReference;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Geometry")
+    TObjectPtr<UStaticMesh> StaticMeshAsset = nullptr;
+
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Geometry")
+    TArray<TObjectPtr<UStaticMesh>> StaticMeshCollection;
 };

@@ -72,6 +72,14 @@ namespace
 
     EGeometryNodesBridgeGeometrySourceKind ParseGeometrySourceKind(const FString& Value)
     {
+        if (Value == TEXT("static_mesh_asset"))
+        {
+            return EGeometryNodesBridgeGeometrySourceKind::StaticMeshAsset;
+        }
+        if (Value == TEXT("static_mesh_collection"))
+        {
+            return EGeometryNodesBridgeGeometrySourceKind::StaticMeshCollection;
+        }
         if (Value.Equals(TEXT("static_mesh_component"), ESearchCase::IgnoreCase))
         {
             return EGeometryNodesBridgeGeometrySourceKind::StaticMeshComponent;
@@ -126,6 +134,10 @@ namespace
     {
         switch (Value)
         {
+        case EGeometryNodesBridgeGeometrySourceKind::StaticMeshAsset:
+            return TEXT("static_mesh_asset");
+        case EGeometryNodesBridgeGeometrySourceKind::StaticMeshCollection:
+            return TEXT("static_mesh_collection");
         case EGeometryNodesBridgeGeometrySourceKind::StaticMeshComponent:
             return TEXT("static_mesh_component");
         case EGeometryNodesBridgeGeometrySourceKind::SplineComponent:
@@ -824,7 +836,16 @@ void GeometryNodesBridge::AddGeometryBindingPayloadsToPayload(
         BindingObject->SetStringField(TEXT("input_id"), BindingPayload.InputId);
         BindingObject->SetStringField(TEXT("source_kind"), GeometrySourceKindToString(BindingPayload.SourceKind));
 
-        if (BindingPayload.SourceKind == EGeometryNodesBridgeGeometrySourceKind::StaticMeshComponent)
+        if (!BindingPayload.AssetIds.IsEmpty())
+        {
+            TArray<TSharedPtr<FJsonValue>> Ids;
+            for (const FString& Id : BindingPayload.AssetIds)
+            {
+                Ids.Add(MakeShared<FJsonValueString>(Id));
+            }
+            BindingObject->SetArrayField(TEXT("asset_ids"), Ids);
+        }
+        else if (BindingPayload.SourceKind == EGeometryNodesBridgeGeometrySourceKind::StaticMeshComponent)
         {
             TSharedRef<FJsonObject> MeshObject = MakeShared<FJsonObject>();
 

@@ -9,6 +9,7 @@ import sys
 import time
 from contextlib import closing
 
+from .asset_bindings import asset_sockets, bind_asset_proxies
 from .common import (
     BRIDGE_ROOT_COLLECTION_NAME,
     SUPPORTED_OBJECT_TYPES,
@@ -118,7 +119,11 @@ class BridgeWorker:
 
             bridge_object = bpy.data.objects.get(state.object_name)
             if bridge_object is not None:
+                # resolve_component_target makes a private copy of the owner data too.
+                data = bridge_object.data
                 bpy.data.objects.remove(bridge_object, do_unlink=True)
+                if data is not None and data.users == 0:
+                    bpy.data.batch_remove(ids=[data])
 
     def unload_source(self, source_handle: str) -> None:
         source_state = self.loaded_sources.pop(source_handle, None)
@@ -414,6 +419,14 @@ class BridgeWorker:
         if target_object is None or modifier is None or modifier.node_group is None:
             return []
 
+        descriptors = [
+            {"input_id": item.identifier, "label": item.name, "uses_owner_geometry": False,
+             "allowed_source_kinds": [kind]}
+            for item, kind in asset_sockets(modifier)
+        ]
+        return self.owner_geometry_descriptors(target_object, modifier, capabilities) + descriptors
+
+    def owner_geometry_descriptors(self, target_object, modifier, capabilities):
         object_type = str(getattr(target_object, "type", "") or "")
         if object_type not in {"MESH", "CURVE"}:
             return []
@@ -818,6 +831,13 @@ class BridgeWorker:
         material_slots: list[dict[str, object]] = []
         mesh_materials = list(getattr(mesh, "materials", []) or [])
         for slot_index, material in enumerate(mesh_materials):
+            if material is not None and material.get("bridge_slot_id"):
+                material_slots.append({
+                    "slot_id": material["bridge_slot_id"],
+                    "slot_name": material["bridge_slot_name"],
+                    "material_name": material["bridge_slot_name"],
+                })
+                continue
             material_name = ""
             if material is not None:
                 material_name = str(getattr(material, "name", "") or "").strip()
@@ -1353,9 +1373,7 @@ class BridgeWorker:
             shear = None if linear.is_orthogonal_axis_vectors else linear.freeze()
             key = (mesh_index, shear)
             if key not in registered:
-                if prototype.type == PrototypeType.UNREAL_ASSET_REFERENCE:
-                    if shear is not None:
-                        raise ValueError("Cannot apply shear to an Unreal asset reference")
+                if prototype.type == PrototypeType.UNREAL_ASSET_REFERENCE and shear is None:
                     asset_key = f"asset:{prototype.asset_id}"
                     if asset_key not in prototype_lookup:
                         prototype_lookup[asset_key] = len(prototypes)
@@ -1576,7 +1594,7 @@ class BridgeWorker:
         return bytes(payload_bytes)
 
     def extract_geometry_output(
-        self, target_object, depsgraph, name: str, timings: dict, *, mesh_fallback: bool = False
+        self, target_object, depsgraph, name: str, timings: dict, *, mesh_fallback: bool = False, asset_references=None
     ) -> BridgeGeometryOutput:
         start = time.perf_counter()
         evaluated = target_object.evaluated_get(depsgraph)
@@ -1586,7 +1604,7 @@ class BridgeWorker:
 
         start = time.perf_counter()
         traversal = GeometryTraversal(
-            depsgraph, lambda mesh: self.extract_local_render_buffers_for_mesh(mesh, timings), output
+            depsgraph, lambda mesh: self.extract_local_render_buffers_for_mesh(mesh, timings), output, asset_references
         )
         output.instances = traversal.collect(geometry)
         if mesh_fallback and not output.instances:
@@ -1607,8 +1625,8 @@ class BridgeWorker:
     def build_preview_buffers(self, output: BridgeGeometryOutput, timings: dict):
         if not output.instances:
             return None
-        if any(mesh.type == PrototypeType.UNREAL_ASSET_REFERENCE for mesh in output.meshes):
-            raise ValueError("Preview of Unreal asset references requires an Unreal asset binding")
+        if any(mesh.buffers is None for mesh in output.meshes):
+            raise ValueError("Missing proxy buffers for Unreal asset preview")
 
         start = time.perf_counter()
         meshes = [self.build_preview_mesh_payload(mesh.buffers) for mesh in output.meshes]
@@ -1763,28 +1781,31 @@ class BridgeWorker:
         start = time.perf_counter()
         if inputs.bindings:
             self.apply_geometry_binding_payloads(target, inputs.bindings)
-        elif supports_curve:
+        if supports_curve and not any(b.get("source_kind") in {"embedded_spline", "spline_component"}
+                                      for b in inputs.bindings):
             self.apply_curve_owner_payload(target, inputs.owner_curve)
         self.apply_geometry_nodes_inputs(target, modifier, inputs.values)
-        inputs_ms = elapsed_ms(start)
+        with bind_asset_proxies(target, modifier, inputs) as references:
+            inputs_ms = elapsed_ms(start)
 
-        start = time.perf_counter()
-        bpy.context.view_layer.update()
-        depsgraph = bpy.context.evaluated_depsgraph_get()
-        timings = {
-            "timing_worker_resolve_ms": resolve_ms,
-            "timing_worker_inputs_ms": inputs_ms,
-            "timing_worker_eval_ms": elapsed_ms(start),
-        }
-        # Duplicated working objects have component-specific names. Keep the output
-        # identity stable across preview, bake and copies of the same target.
-        start = time.perf_counter()
-        extract_timings = make_extract_timing_breakdown()
-        output = self.extract_geometry_output(
-            target, depsgraph, str(descriptor["object_name"]), extract_timings, mesh_fallback=mesh_fallback
-        )
-        timings["timing_worker_extract_ms"] = elapsed_ms(start)
-        return output, timings, extract_timings
+            start = time.perf_counter()
+            bpy.context.view_layer.update()
+            depsgraph = bpy.context.evaluated_depsgraph_get()
+            timings = {
+                "timing_worker_resolve_ms": resolve_ms,
+                "timing_worker_inputs_ms": inputs_ms,
+                "timing_worker_eval_ms": elapsed_ms(start),
+            }
+            # Duplicated working objects have component-specific names. Keep the output
+            # identity stable across preview, bake and copies of the same target.
+            start = time.perf_counter()
+            extract_timings = make_extract_timing_breakdown()
+            output = self.extract_geometry_output(
+                target, depsgraph, str(descriptor["object_name"]), extract_timings, mesh_fallback=mesh_fallback,
+                asset_references=references,
+            )
+            timings["timing_worker_extract_ms"] = elapsed_ms(start)
+            return output, timings, extract_timings
 
     def cook_target(self, payload: dict) -> None:
         total_start_time = time.perf_counter()

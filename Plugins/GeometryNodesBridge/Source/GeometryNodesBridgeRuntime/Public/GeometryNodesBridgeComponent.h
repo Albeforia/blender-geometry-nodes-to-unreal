@@ -73,6 +73,9 @@ public:
     UFUNCTION()
     TArray<FString> GetAvailableTargetOptions() const;
 
+    UStaticMesh* FindBoundStaticMesh(const FString& AssetId) const;
+    UMaterialInterface* ResolveSlotMaterial(const FString& SlotId) const;
+
     const FBridgeDecodedMesh& GetLastCookedMesh() const { return LastCookedMesh; }
     const FString& GetComponentHandle() const { return ComponentHandle; }
 
@@ -201,7 +204,8 @@ private:
     bool BuildGeometryBindingPayloads(
         TArray<FBridgeGeometryBindingPayload>& OutBindingPayloads,
         FString& OutBindingPayloadHash,
-        FString& OutErrorMessage) const;
+        FString& OutErrorMessage,
+        TMap<FString, FBridgeAssetProxy>* OutAssetProxies = nullptr) const;
     FString ApplyCurveOwnerDescription(const FString& InTargetId, const FBridgeTargetCapabilities& InCapabilities, bool bPreserveExistingSplineState);
     bool ImportCurveOwnerData(const FBridgeCurveOwnerData& InCurveData, FString& OutCurveHash);
     FString GetSourceHandle() const;

@@ -98,7 +98,8 @@ bool FGeometryNodesBridgeSessionManager::BuildGeometryInput(
     const UGeometryNodesBridgeComponent& Component,
     FBridgeGeometryInput& OutInput,
     FString& OutCookCacheKey,
-    FString& OutError)
+    FString& OutError,
+    const bool bCaptureAssetProxies)
 {
     OutInput = FBridgeGeometryInput();
     OutInput.SourceHandle = Component.GetSourceHandle();
@@ -117,7 +118,8 @@ bool FGeometryNodesBridgeSessionManager::BuildGeometryInput(
         OutError = TEXT("Curve-owner target requires a valid spline source.");
         return false;
     }
-    if (!Component.BuildGeometryBindingPayloads(OutInput.Bindings, OutInput.BindingsHash, OutError))
+    if (!Component.BuildGeometryBindingPayloads(OutInput.Bindings, OutInput.BindingsHash, OutError,
+        bCaptureAssetProxies ? &OutInput.AssetProxies : nullptr))
     {
         return false;
     }

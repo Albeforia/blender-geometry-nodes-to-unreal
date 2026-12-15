@@ -172,12 +172,29 @@ void FGeometryNodesBridgeActorDetails::BuildSetupCategory(IDetailLayoutBuilder& 
                 }
 
                 const FBridgeGeometryInputDescriptor& Descriptor = BridgeComponent->GeometryInputDescriptors[static_cast<int32>(BindingIndex)];
+                const TSharedRef<IPropertyHandle> BindingHandle = GeometryBindingsArray->GetElement(BindingIndex);
+                const bool bCollection = Descriptor.AllowedSourceKinds.Contains(EGeometryNodesBridgeGeometrySourceKind::StaticMeshCollection);
+                if (bCollection || Descriptor.AllowedSourceKinds.Contains(EGeometryNodesBridgeGeometrySourceKind::StaticMeshAsset))
+                {
+                    const FName PropertyName = bCollection
+                        ? GET_MEMBER_NAME_CHECKED(FGeometryNodesBridgeGeometryBinding, StaticMeshCollection)
+                        : GET_MEMBER_NAME_CHECKED(FGeometryNodesBridgeGeometryBinding, StaticMeshAsset);
+                    const TSharedPtr<IPropertyHandle> AssetHandle = BindingHandle->GetChildHandle(PropertyName);
+                    if (AssetHandle.IsValid())
+                    {
+                        IDetailPropertyRow& AssetRow = SetupCategory.AddProperty(AssetHandle.ToSharedRef());
+                        AssetRow.DisplayName(FText::FromString(FString::Printf(TEXT("%s (%s)"), *Descriptor.Label,
+                            bCollection ? TEXT("Mesh Collection") : TEXT("Static Mesh"))));
+                        AssetRow.ToolTip(FText::FromString(TEXT("Leave empty to keep the Blender default. Instanced Hierarchy reuses the original asset for preserved instances.")));
+                        AssetRow.ShouldAutoExpand(bCollection);
+                    }
+                    continue;
+                }
                 if (!DescriptorSupportsActorOverride(Descriptor))
                 {
                     continue;
                 }
 
-                const TSharedRef<IPropertyHandle> BindingHandle = GeometryBindingsArray->GetElement(BindingIndex);
                 const TSharedPtr<IPropertyHandle> ComponentReferenceHandle = BindingHandle->GetChildHandle(
                     GET_MEMBER_NAME_CHECKED(FGeometryNodesBridgeGeometryBinding, ComponentReference));
                 const TSharedPtr<IPropertyHandle> ReferencedActorHandle = ComponentReferenceHandle.IsValid()

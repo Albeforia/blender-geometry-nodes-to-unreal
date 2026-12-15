@@ -473,7 +473,7 @@ const FBridgeGeometryOutput* FGeometryNodesBridgeSessionManager::FindCachedGeome
     FBridgeGeometryInput Input;
     FString CookCacheKey;
     FString Error;
-    if (!BuildGeometryInput(*Component, Input, CookCacheKey, Error))
+    if (!BuildGeometryInput(*Component, Input, CookCacheKey, Error, false))
     {
         return nullptr;
     }
