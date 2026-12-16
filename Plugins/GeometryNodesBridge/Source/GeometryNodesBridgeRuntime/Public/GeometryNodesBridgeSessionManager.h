@@ -28,6 +28,7 @@ public:
     bool CancelEvaluation(const FBridgeEvaluationHandle& Handle);
 
     void NotifySourceChanged(UGeometryNodesBridgeComponent* Component, bool bRequestCookAfterLoad = false);
+    bool ReimportSource(const UGeometryNodesBridgeSource* Source);
     void NotifyTargetChanged(UGeometryNodesBridgeComponent* Component);
     void RefreshComponentSchema(UGeometryNodesBridgeComponent* Component, bool bForceReload);
     void RequestCook(UGeometryNodesBridgeComponent* Component);
@@ -78,6 +79,7 @@ private:
         FString ActionKind;
         int32 IterationIndex = INDEX_NONE;
         bool bForceReload = false;
+        bool bReimport = false;
         bool bRequestCookAfterDescribe = false;
         bool bRequestInstanceBakeAfterDescribe = false;
         bool bPreserveInputValues = false;
@@ -107,7 +109,8 @@ private:
         const FString& SourceHandle,
         bool bRequestCookForPendingComponent,
         bool bRequestInstanceBakeForPendingComponent,
-        UGeometryNodesBridgeComponent* PendingComponent);
+        UGeometryNodesBridgeComponent* PendingComponent,
+        bool bRecookPreviews = false);
     void ClearCachedTargetData(const FString& SourceHandle);
     bool QueueEnsureSourceLoadedRequest(
         const FString& SourceHandle,
@@ -115,7 +118,8 @@ private:
         UGeometryNodesBridgeComponent* Component,
         bool bForceReload,
         bool bRequestCookAfterDescribe,
-        bool bRequestInstanceBakeAfterDescribe);
+        bool bRequestInstanceBakeAfterDescribe,
+        bool bReimport = false);
 
     bool RequestEnsureSourceLoaded(
         UGeometryNodesBridgeComponent* Component,

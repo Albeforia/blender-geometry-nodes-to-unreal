@@ -24,5 +24,8 @@ public:
     void SetBlendFilePath(const FString& InBlendFilePath);
 
     virtual void PostInitProperties() override;
+#if WITH_EDITOR
+    virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+#endif
     virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 };

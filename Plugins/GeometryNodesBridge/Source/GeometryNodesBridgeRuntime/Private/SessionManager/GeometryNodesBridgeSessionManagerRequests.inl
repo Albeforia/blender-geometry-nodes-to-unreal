@@ -39,7 +39,8 @@ bool FGeometryNodesBridgeSessionManager::QueueEnsureSourceLoadedRequest(
     UGeometryNodesBridgeComponent* Component,
     const bool bForceReload,
     const bool bRequestCookAfterDescribe,
-    const bool bRequestInstanceBakeAfterDescribe)
+    const bool bRequestInstanceBakeAfterDescribe,
+    const bool bReimport)
 {
     if (!Session.IsValid() || !Session->IsConnected())
     {
@@ -111,6 +112,7 @@ bool FGeometryNodesBridgeSessionManager::QueueEnsureSourceLoadedRequest(
         }
 
         ExistingRequest.bForceReload |= bForceReload;
+        ExistingRequest.bReimport |= bReimport;
         ExistingRequest.bRequestCookAfterDescribe |= bRequestCookAfterDescribe;
         ExistingRequest.bRequestInstanceBakeAfterDescribe |= bRequestInstanceBakeAfterDescribe;
         UE_LOG(
@@ -140,6 +142,7 @@ bool FGeometryNodesBridgeSessionManager::QueueEnsureSourceLoadedRequest(
     PendingRequest.Component = Component;
     PendingRequest.SourceHandle = SourceHandle;
     PendingRequest.bForceReload = bForceReload;
+    PendingRequest.bReimport = bReimport;
     PendingRequest.bRequestCookAfterDescribe = bRequestCookAfterDescribe;
     PendingRequest.bRequestInstanceBakeAfterDescribe = bRequestInstanceBakeAfterDescribe;
     PendingRequest.SentTimeSeconds = FPlatformTime::Seconds();
@@ -162,7 +165,12 @@ bool FGeometryNodesBridgeSessionManager::QueueEnsureSourceLoadedRequest(
         BoolToString(bRequestCookAfterDescribe),
         BoolToString(bRequestInstanceBakeAfterDescribe));
 
-    return Session->QueueMessage(EGeometryNodesBridgeMessageType::EnsureSourceLoaded, Payload);
+    if (!Session->QueueMessage(EGeometryNodesBridgeMessageType::EnsureSourceLoaded, Payload))
+    {
+        PendingRequests.Remove(RequestId);
+        return false;
+    }
+    return true;
 }
 
 bool FGeometryNodesBridgeSessionManager::RequestDescribeTarget(

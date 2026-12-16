@@ -63,7 +63,8 @@ void FGeometryNodesBridgeSessionManager::HandleSessionMessageReceived(const FGeo
             SourceHandle,
             PendingRequest.bRequestCookAfterDescribe,
             PendingRequest.bRequestInstanceBakeAfterDescribe,
-            PendingRequest.Component.Get());
+            PendingRequest.Component.Get(),
+            PendingRequest.bReimport);
         return;
     }
 
@@ -579,6 +580,18 @@ void FGeometryNodesBridgeSessionManager::HandleSessionMessageReceived(const FGeo
         {
             if (FPendingRequest* ExistingRequest = PendingRequests.Find(RequestId))
             {
+                if (ExistingRequest->bReimport)
+                {
+                    LastSessionMessage = ErrorMessage;
+                    UE_LOG(LogGeometryNodesBridge, Warning, TEXT("Failed to reload '%s': %s"), *ExistingRequest->SourceHandle, *ErrorMessage);
+                    ForEachBridgeComponent([&](UGeometryNodesBridgeComponent* Component)
+                    {
+                        if (Component->GetSourceHandle() == ExistingRequest->SourceHandle)
+                        {
+                            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, ErrorMessage);
+                        }
+                    });
+                }
                 if (UGeometryNodesBridgeComponent* Component = ExistingRequest->Component.Get())
                 {
                     if (ExistingRequest->Kind == EBridgeManagerRequestKind::RequestInstanceBake ||

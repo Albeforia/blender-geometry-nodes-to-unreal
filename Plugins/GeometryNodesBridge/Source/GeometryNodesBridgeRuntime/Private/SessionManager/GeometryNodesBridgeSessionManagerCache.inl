@@ -186,7 +186,8 @@ void FGeometryNodesBridgeSessionManager::ApplySourceCacheToComponents(
     const FString& SourceHandle,
     const bool bRequestCookForPendingComponent,
     const bool bRequestInstanceBakeForPendingComponent,
-    UGeometryNodesBridgeComponent* PendingComponent)
+    UGeometryNodesBridgeComponent* PendingComponent,
+    const bool bRecookPreviews)
 {
     const FSourceCache* SourceCache = SourceCaches.Find(SourceHandle);
     if (SourceCache == nullptr)
@@ -287,6 +288,7 @@ void FGeometryNodesBridgeSessionManager::ApplySourceCacheToComponents(
         }
 
         const bool bRequestCook = (PendingComponent != nullptr && PendingComponent == Component && bRequestCookForPendingComponent)
+            || (bRecookPreviews && !Component->bShowingBakedOutput)
             || bCarriedEnsureCookRequest
             || IsRetryComponent(PendingCookRetryComponents, Component);
         const bool bRequestInstanceBake =

@@ -2,6 +2,7 @@
 
 #include "Misc/Paths.h"
 #include "UObject/AssetRegistryTagsContext.h"
+#include "UObject/UnrealType.h"
 
 #if WITH_EDITORONLY_DATA
 #include "EditorFramework/AssetImportData.h"
@@ -11,7 +12,7 @@
 
 void UGeometryNodesBridgeSource::SetBlendFilePath(const FString& InBlendFilePath)
 {
-    BlendFile.FilePath = FPaths::ConvertRelativePathToFull(InBlendFilePath);
+    BlendFile.FilePath = InBlendFilePath.IsEmpty() ? FString() : FPaths::ConvertRelativePathToFull(InBlendFilePath);
 
 #if WITH_EDITORONLY_DATA
     if (AssetImportData == nullptr)
@@ -19,7 +20,12 @@ void UGeometryNodesBridgeSource::SetBlendFilePath(const FString& InBlendFilePath
         AssetImportData = NewObject<UAssetImportData>(this, TEXT("AssetImportData"));
     }
 
-    if (AssetImportData != nullptr)
+    AssetImportData->Modify(false);
+    if (BlendFile.FilePath.IsEmpty())
+    {
+        AssetImportData->SetSourceFiles({});
+    }
+    else
     {
         AssetImportData->UpdateFilenameOnly(BlendFile.FilePath);
     }
@@ -37,6 +43,17 @@ void UGeometryNodesBridgeSource::PostInitProperties()
 
     Super::PostInitProperties();
 }
+
+#if WITH_EDITOR
+void UGeometryNodesBridgeSource::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+    if (PropertyChangedEvent.GetMemberPropertyName() == GET_MEMBER_NAME_CHECKED(UGeometryNodesBridgeSource, BlendFile))
+    {
+        SetBlendFilePath(BlendFile.FilePath);
+    }
+    Super::PostEditChangeProperty(PropertyChangedEvent);
+}
+#endif
 
 void UGeometryNodesBridgeSource::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {

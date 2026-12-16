@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Factories/Factory.h"
+#include "EditorReimportHandler.h"
 
 #include "GeometryNodesBridgeSourceFactory.generated.h"
 
@@ -9,7 +10,7 @@ class UClass;
 class UObject;
 
 UCLASS(hidecategories = Object)
-class UGeometryNodesBridgeSourceFactory : public UFactory
+class UGeometryNodesBridgeSourceFactory : public UFactory, public FReimportHandler
 {
     GENERATED_BODY()
 
@@ -26,4 +27,8 @@ public:
         const TCHAR* Parms,
         FFeedbackContext* Warn,
         bool& bOutOperationCanceled) override;
+
+    virtual bool CanReimport(UObject* Obj, TArray<FString>& OutFilenames) override;
+    virtual void SetReimportPaths(UObject* Obj, const TArray<FString>& NewReimportPaths) override;
+    virtual EReimportResult::Type Reimport(UObject* Obj) override;
 };

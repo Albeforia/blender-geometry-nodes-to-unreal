@@ -279,6 +279,31 @@ void FGeometryNodesBridgeSessionManager::NotifySourceChanged(UGeometryNodesBridg
     RequestEnsureSourceLoaded(Component, false, bRequestCookAfterLoad, false);
 }
 
+bool FGeometryNodesBridgeSessionManager::ReimportSource(const UGeometryNodesBridgeSource* Source)
+{
+    FString SourceHandle;
+    FString BlendFilePath;
+    if (!TryResolveSourceHandleAndBlendFilePath(Source, SourceHandle, BlendFilePath))
+    {
+        return false;
+    }
+
+    SourceCaches.Remove(SourceHandle);
+    ClearCachedTargetData(SourceHandle);
+    ForEachBridgeComponent([&](UGeometryNodesBridgeComponent* Component)
+    {
+        if (Component->GetSourceHandle() == SourceHandle)
+        {
+            Component->bHasValidCookedMesh = false;
+        }
+    });
+
+    // A single source load fans out to all actors using the same blend file.
+    return !IsSessionConnected() || QueueEnsureSourceLoadedRequest(
+        SourceHandle, BlendFilePath, nullptr, /*bForceReload=*/true,
+        /*bRequestCookAfterDescribe=*/false, /*bRequestInstanceBakeAfterDescribe=*/false, /*bReimport=*/true);
+}
+
 void FGeometryNodesBridgeSessionManager::WarmSourceOnPreviewDrag(UGeometryNodesBridgeSource* Source, UGeometryNodesBridgeComponent* PreviewComponent)
 {
     if (!IsEditorBridgeSupported())
