@@ -24,89 +24,102 @@ if ((Split-Path -Leaf $targetResolved) -ne "GeometryNodesBridge" -or $sourceReso
 $sourceWorker = Join-Path (Split-Path -Parent $sourceResolved) "GeometryNodesBridgeWorker"
 $targetWorker = Join-Path (Split-Path -Parent $targetResolved) "GeometryNodesBridgeWorker"
 
-Write-Host "Syncing GeometryNodesBridge plugin..."
-Write-Host "Source: $sourceResolved"
-Write-Host "Target: $targetResolved"
+function Sync-BridgePlugin([string]$pluginName, [string]$sourcePath, [string]$targetPath) {
+    Write-Host "Syncing $pluginName plugin..."
+    Write-Host "Source: $sourcePath"
+    Write-Host "Target: $targetPath"
 
-$generatedDirectories = @(
-    "Binaries",
-    "Intermediate",
-    ".vs",
-    "__pycache__"
-)
+    $generatedDirectories = @(
+        "Binaries",
+        "Intermediate",
+        ".vs",
+        "__pycache__"
+    )
 
-if ($PreserveGeneratedArtifacts) {
-    Write-Host "Preserving generated plugin artifacts in target."
+    if ($PreserveGeneratedArtifacts) {
+        Write-Host "Preserving generated plugin artifacts in target."
+    }
+    else {
+        Write-Host "Clearing generated plugin artifacts from target..."
+        foreach ($directoryName in $generatedDirectories) {
+            $generatedPath = Join-Path $targetPath $directoryName
+            if (-not (Test-Path -LiteralPath $generatedPath)) {
+                continue
+            }
+
+            if ($DryRun) {
+                Write-Host "[DryRun] Would remove directory: $generatedPath"
+                continue
+            }
+
+            try {
+                Remove-Item -LiteralPath $generatedPath -Recurse -Force -ErrorAction Stop
+            }
+            catch {
+                Write-Warning "Could not remove generated directory '$generatedPath'. Continuing sync. $($_.Exception.Message)"
+            }
+        }
+    }
+
+    if (-not $PreserveGeneratedArtifacts -and (Test-Path -LiteralPath $targetPath)) {
+        $pycFiles = Get-ChildItem -LiteralPath $targetPath -Recurse -File -Filter "*.pyc" -ErrorAction SilentlyContinue
+        foreach ($pycFile in $pycFiles) {
+            if ($DryRun) {
+                Write-Host "[DryRun] Would remove file: $($pycFile.FullName)"
+                continue
+            }
+
+            try {
+                Remove-Item -LiteralPath $pycFile.FullName -Force -ErrorAction Stop
+            }
+            catch {
+                Write-Warning "Could not remove generated file '$($pycFile.FullName)'. Continuing sync. $($_.Exception.Message)"
+            }
+        }
+    }
+
+    $robocopyArgs = @(
+        $sourcePath,
+        $targetPath,
+        "/MIR",
+        "/R:1",
+        "/W:1",
+        "/NFL",
+        "/NDL",
+        "/NP",
+        "/XD", "Binaries", "Intermediate", ".vs", "__pycache__",
+        "/XF", "*.pyc"
+    )
+
+    if ($DryRun) {
+        $robocopyArgs += "/L"
+    }
+
+    $robocopyOutput = & robocopy @robocopyArgs
+    $robocopyOutput | Out-Host
+    $exitCode = $LASTEXITCODE
+
+    if (($robocopyOutput -join "`n") -match "ERROR \d+" -or ($robocopyOutput -join "`n") -match "Access is denied") {
+        throw "Robocopy reported an error."
+    }
+
+    if ($exitCode -ge 8) {
+        throw "Robocopy failed with exit code $exitCode"
+    }
+}
+
+Sync-BridgePlugin "GeometryNodesBridge" $sourceResolved $targetResolved
+
+$sourcePCG = Join-Path (Split-Path -Parent $sourceResolved) "GeometryNodesBridgePCG"
+$targetPCG = Join-Path (Split-Path -Parent $targetResolved) "GeometryNodesBridgePCG"
+if (Test-Path -LiteralPath (Join-Path $sourcePCG "GeometryNodesBridgePCG.uplugin") -PathType Leaf) {
+    Sync-BridgePlugin "GeometryNodesBridgePCG" $sourcePCG $targetPCG
 }
 else {
-    Write-Host "Clearing generated plugin artifacts from target..."
-    foreach ($directoryName in $generatedDirectories) {
-        $generatedPath = Join-Path $targetResolved $directoryName
-        if (-not (Test-Path -LiteralPath $generatedPath)) {
-            continue
-        }
-
-        if ($DryRun) {
-            Write-Host "[DryRun] Would remove directory: $generatedPath"
-            continue
-        }
-
-        try {
-            Remove-Item -LiteralPath $generatedPath -Recurse -Force -ErrorAction Stop
-        }
-        catch {
-            Write-Warning "Could not remove generated directory '$generatedPath'. Continuing sync. $($_.Exception.Message)"
-        }
-    }
+    Write-Warning "GeometryNodesBridgePCG.uplugin not found in $sourcePCG. Skipping PCG sync."
 }
 
-if (-not $PreserveGeneratedArtifacts -and (Test-Path -LiteralPath $targetResolved)) {
-    $pycFiles = Get-ChildItem -LiteralPath $targetResolved -Recurse -File -Filter "*.pyc" -ErrorAction SilentlyContinue
-    foreach ($pycFile in $pycFiles) {
-        if ($DryRun) {
-            Write-Host "[DryRun] Would remove file: $($pycFile.FullName)"
-            continue
-        }
-
-        try {
-            Remove-Item -LiteralPath $pycFile.FullName -Force -ErrorAction Stop
-        }
-        catch {
-            Write-Warning "Could not remove generated file '$($pycFile.FullName)'. Continuing sync. $($_.Exception.Message)"
-        }
-    }
-}
-
-$robocopyArgs = @(
-    $sourceResolved,
-    $targetResolved,
-    "/MIR",
-    "/R:1",
-    "/W:1",
-    "/NFL",
-    "/NDL",
-    "/NP",
-    "/XD", "Binaries", "Intermediate", ".vs", "__pycache__",
-    "/XF", "*.pyc"
-)
-
-if ($DryRun) {
-    $robocopyArgs += "/L"
-}
-
-$robocopyOutput = & robocopy @robocopyArgs
-$robocopyOutput | Out-Host
-$exitCode = $LASTEXITCODE
-
-if (($robocopyOutput -join "`n") -match "ERROR \d+" -or ($robocopyOutput -join "`n") -match "Access is denied") {
-    throw "Robocopy reported an error."
-}
-
-if ($exitCode -ge 8) {
-    throw "Robocopy failed with exit code $exitCode"
-}
-
-# Keep the separately licensed worker beside the Unreal plugin. Never mirror-delete a sibling.
+# Keep the separately licensed worker beside the Unreal plugin. Copy the worker without deleting extra files.
 if (Test-Path -LiteralPath (Join-Path $sourceWorker "geometry_nodes_bridge_server.py")) {
     $workerArgs = @($sourceWorker, $targetWorker, "/E", "/R:1", "/W:1", "/NP", "/XD", "__pycache__", "/XF", "*.pyc")
     if ($DryRun) {

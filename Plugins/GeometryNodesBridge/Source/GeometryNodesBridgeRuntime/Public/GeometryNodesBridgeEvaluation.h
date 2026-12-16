@@ -6,7 +6,9 @@ enum class EBridgeEvaluationOutputs : uint8
 {
     None = 0,
     Mesh = 1,
-    Instances = 2
+    Instances = 2,
+    Points = 4,
+    Curves = 8
 };
 ENUM_CLASS_FLAGS(EBridgeEvaluationOutputs);
 

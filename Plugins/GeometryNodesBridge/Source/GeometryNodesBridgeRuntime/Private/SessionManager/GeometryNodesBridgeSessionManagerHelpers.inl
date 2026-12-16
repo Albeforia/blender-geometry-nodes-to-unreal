@@ -485,6 +485,13 @@ namespace
             Payload->SetStringField(ComponentHandleFieldName, ComponentHandle);
         }
         GeometryNodesBridge::AddInputValuesToPayload(Input.Schema, Input.Values, Payload);
+        if (Input.PointPositions.IsSet())
+        {
+            const TArray<FVector>& Points = Input.PointPositions.GetValue();
+            static_assert(sizeof(FVector) == 3 * sizeof(double));
+            Payload->SetStringField(TEXT("input_points"), Points.IsEmpty() ? FString() :
+                FBase64::Encode(reinterpret_cast<const uint8*>(Points.GetData()), static_cast<uint32>(Points.Num() * sizeof(FVector))));
+        }
         if (Input.OwnerCurve.IsSet())
         {
             Payload->SetStringField(CurveHashFieldName, Input.CurveHash);

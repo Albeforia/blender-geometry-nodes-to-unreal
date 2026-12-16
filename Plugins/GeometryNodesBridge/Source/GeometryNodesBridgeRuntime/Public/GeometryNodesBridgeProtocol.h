@@ -373,6 +373,9 @@ struct FBridgeGeometryInput
     FString TargetId;
     TArray<FBridgeInputSchema> Schema;
     FInstancedPropertyBag Values;
+    // UE centimeters in the evaluation frame. Unset keeps the .blend owner geometry,
+    // while an explicitly empty array supplies an empty geometry input.
+    TOptional<TArray<FVector>> PointPositions;
     TOptional<FBridgeCurveOwnerData> OwnerCurve;
     FString CurveHash;
     TArray<FBridgeGeometryBindingPayload> Bindings;
@@ -412,6 +415,8 @@ struct FBridgeCurve
 struct FBridgePointCloud
 {
     TArray<FVector> Positions;
+    // Original input index for each surviving point, INDEX_NONE for new points.
+    TArray<int32> SourceIndices;
 };
 
 enum class EBridgeAttributeOwner : uint8 { Mesh, Instances, Curve, PointCloud };

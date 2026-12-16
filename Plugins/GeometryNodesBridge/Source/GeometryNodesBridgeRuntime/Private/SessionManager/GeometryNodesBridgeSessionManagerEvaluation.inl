@@ -33,14 +33,15 @@ FBridgeEvaluationHandle FGeometryNodesBridgeSessionManager::EvaluateGeometry(
         }
     }
 
-    constexpr auto Supported = EBridgeEvaluationOutputs::Mesh | EBridgeEvaluationOutputs::Instances;
+    constexpr auto Supported = EBridgeEvaluationOutputs::Mesh | EBridgeEvaluationOutputs::Instances
+        | EBridgeEvaluationOutputs::Points | EBridgeEvaluationOutputs::Curves;
     if (Result.SourceHandle.IsEmpty())
     {
         Result.Error = TEXT("Provide a blend file path or a loaded source handle.");
     }
     else if (Pending.Outputs == EBridgeEvaluationOutputs::None || EnumHasAnyFlags(Pending.Outputs, ~Supported))
     {
-        Result.Error = TEXT("Select mesh, instances, or both for geometry evaluation.");
+        Result.Error = TEXT("Select at least one supported geometry output.");
     }
     else if (Request.TimeoutSeconds <= 0.0)
     {
@@ -69,6 +70,14 @@ FBridgeEvaluationHandle FGeometryNodesBridgeSessionManager::EvaluateGeometry(
         if (EnumHasAnyFlags(Pending.Outputs, EBridgeEvaluationOutputs::Instances))
         {
             Outputs.Add(MakeShared<FJsonValueString>(TEXT("instances")));
+        }
+        if (EnumHasAnyFlags(Pending.Outputs, EBridgeEvaluationOutputs::Points))
+        {
+            Outputs.Add(MakeShared<FJsonValueString>(TEXT("points")));
+        }
+        if (EnumHasAnyFlags(Pending.Outputs, EBridgeEvaluationOutputs::Curves))
+        {
+            Outputs.Add(MakeShared<FJsonValueString>(TEXT("curves")));
         }
         Pending.Payload->SetArrayField(TEXT("outputs"), Outputs);
         if (Request.Seed.IsSet())
@@ -217,7 +226,9 @@ void FGeometryNodesBridgeSessionManager::HandleEvaluationReply(
         || !Message.Payload->TryGetStringField(TargetIdFieldName, TargetId) || TargetId.IsEmpty()
         || (!Result.TargetId.IsEmpty() && TargetId != Result.TargetId)
         || Message.GeometryOutput->PreviewMesh.IsSet() != EnumHasAnyFlags(Pending->Outputs, EBridgeEvaluationOutputs::Mesh)
-        || Message.Payload->HasField(TEXT("instances")) != EnumHasAnyFlags(Pending->Outputs, EBridgeEvaluationOutputs::Instances))
+        || Message.Payload->HasField(TEXT("instances")) != EnumHasAnyFlags(Pending->Outputs, EBridgeEvaluationOutputs::Instances)
+        || Message.Payload->HasField(TEXT("points")) != EnumHasAnyFlags(Pending->Outputs, EBridgeEvaluationOutputs::Points)
+        || Message.Payload->HasField(TEXT("curves")) != EnumHasAnyFlags(Pending->Outputs, EBridgeEvaluationOutputs::Curves))
     {
         Result.Error = TEXT("Received an incomplete or mismatched geometry evaluation reply.");
         return;

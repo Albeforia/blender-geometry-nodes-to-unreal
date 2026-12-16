@@ -392,7 +392,7 @@ void FGeometryNodesBridgeWorkerSession::SnapshotReply(FGeometryNodesBridgeJsonMe
     {
         if ((Message.Payload->HasField(TEXT("mesh")) && !Message.Payload->TryGetObjectField(TEXT("mesh"), Mesh))
             || (Message.Payload->HasField(TEXT("instances")) && !Message.Payload->TryGetObjectField(TEXT("instances"), Instances))
-            || (!Mesh && !Instances))
+            || (!Mesh && !Instances && !Message.Payload->HasField(TEXT("points")) && !Message.Payload->HasField(TEXT("curves"))))
         {
             return;
         }
@@ -450,6 +450,11 @@ void FGeometryNodesBridgeWorkerSession::SnapshotReply(FGeometryNodesBridgeJsonMe
             return;
         }
         GeometryNodesBridge::ParseCookedMeshMetadata(*Mesh, Decoded.MaterialSlots, Decoded.Sections);
+    }
+    if (Message.Type == EGeometryNodesBridgeMessageType::GeometryEvaluated
+        && !GeometryNodesBridge::ParseSpatialOutput(*Message.Payload, *Output))
+    {
+        return;
     }
     if (Message.Payload->TryGetStringField(TEXT("output_name"), Output->Name) && !Output->Name.IsEmpty())
     {

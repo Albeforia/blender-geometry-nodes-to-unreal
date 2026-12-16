@@ -15,7 +15,7 @@ except ImportError:
     Vector = None
 
 
-SUPPORTED_OBJECT_TYPES = {"MESH", "CURVE", "SURFACE", "FONT", "META"}
+SUPPORTED_OBJECT_TYPES = {"POINTCLOUD", "MESH", "CURVE", "SURFACE", "FONT", "META"}
 SUPPORTED_GN_SOCKET_TYPE_PREFIXES = (
     ("NodeSocketFloat", "float"),
     ("NodeSocketInt", "integer"),

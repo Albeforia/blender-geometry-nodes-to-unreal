@@ -2,6 +2,7 @@
 
 #include "GeometryNodesBridgeRuntimeModule.h"
 #include "Dom/JsonObject.h"
+#include "Misc/Base64.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
@@ -611,6 +612,103 @@ bool GeometryNodesBridge::ParseGeometryInputDescriptors(
     }
 
     return true;
+}
+
+namespace
+{
+    // Point positions and tangents are little-endian XYZ doubles. Source IDs are int32.
+    template<typename T>
+    bool DecodeSpatialArray(const FJsonObject& Object, const TCHAR* Field, TArray<T>& Values)
+    {
+        FString Encoded;
+        TArray<uint8> Bytes;
+        if (!Object.TryGetStringField(Field, Encoded) || Encoded.IsEmpty()
+            || !FBase64::Decode(Encoded, Bytes) || Bytes.IsEmpty() || Bytes.Num() % sizeof(T) != 0)
+        {
+            return false;
+        }
+        Values.SetNumUninitialized(static_cast<int32>(Bytes.Num() / sizeof(T)));
+        FMemory::Memcpy(Values.GetData(), Bytes.GetData(), Bytes.Num());
+        return true;
+    }
+
+    template<typename F>
+    bool ReadSpatialRecords(const FJsonObject& Payload, const TCHAR* Field, F Read)
+    {
+        if (!Payload.HasField(Field))
+        {
+            return true;
+        }
+        const TArray<TSharedPtr<FJsonValue>>* Records = nullptr;
+        if (!Payload.TryGetArrayField(Field, Records) || !Records)
+        {
+            return false;
+        }
+        for (const auto& Value : *Records)
+        {
+            const TSharedPtr<FJsonObject>* Record = nullptr;
+            if (!Value || !Value->TryGetObject(Record) || !Record || !*Record || !Read(**Record))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+bool GeometryNodesBridge::ParseSpatialOutput(const FJsonObject& Payload, FBridgeGeometryOutput& Output)
+{
+    if (!ReadSpatialRecords(Payload, TEXT("points"), [&Output](const FJsonObject& Record)
+    {
+        FBridgePointCloud& Cloud = Output.PointClouds.AddDefaulted_GetRef();
+        return DecodeSpatialArray(Record, TEXT("positions"), Cloud.Positions)
+            && DecodeSpatialArray(Record, TEXT("source_indices"), Cloud.SourceIndices)
+            && Cloud.Positions.Num() == Cloud.SourceIndices.Num();
+    }))
+    {
+        return false;
+    }
+    return ReadSpatialRecords(Payload, TEXT("curves"), [&Output](const FJsonObject& Record)
+    {
+        FBridgeCurve& Curve = Output.Curves.AddDefaulted_GetRef();
+        TArray<FVector> Positions, Arrive, Leave;
+        FString Type;
+        if (!Record.TryGetBoolField(TEXT("closed"), Curve.bClosedLoop) || !Record.TryGetStringField(TEXT("type"), Type)
+            || !DecodeSpatialArray(Record, TEXT("positions"), Positions) || Positions.Num() < 2)
+        {
+            return false;
+        }
+        const bool bBezier = Type == TEXT("bezier");
+        if (bBezier)
+        {
+            if (!DecodeSpatialArray(Record, TEXT("arrive"), Arrive) || !DecodeSpatialArray(Record, TEXT("leave"), Leave)
+                || Arrive.Num() != Positions.Num() || Leave.Num() != Positions.Num())
+            {
+                return false;
+            }
+        }
+        else if (Type != TEXT("linear") && Type != TEXT("smooth"))
+        {
+            return false;
+        }
+        Curve.Points.Reserve(Positions.Num());
+        for (int32 Index = 0; Index < Positions.Num(); ++Index)
+        {
+            FBridgeCurveOwnerPoint& Point = Curve.Points.AddDefaulted_GetRef();
+            Point.Position = Positions[Index];
+            if (bBezier)
+            {
+                Point.Type = EGeometryNodesBridgeSplinePointType::CurveCustomTangent;
+                Point.ArriveTangent = Arrive[Index];
+                Point.LeaveTangent = Leave[Index];
+            }
+            else if (Type == TEXT("linear"))
+            {
+                Point.Type = EGeometryNodesBridgeSplinePointType::Linear;
+            }
+        }
+        return true;
+    });
 }
 
 bool GeometryNodesBridge::ParseCookedMeshMetadata(

@@ -39,6 +39,7 @@ from .shared_memory import (
     BridgeInstanceBakeSharedHeader,
     BridgeSharedHeader,
 )
+from .spatial import apply_input_points, collect_spatial, pack_curves, pack_points, resolve_point_origins
 from .state import BridgeComponentState, BridgeLoadedSource
 from .transport import NamedPipeServer
 
@@ -1601,7 +1602,8 @@ class BridgeWorker:
         return bytes(payload_bytes)
 
     def extract_geometry_output(
-        self, target_object, depsgraph, name: str, timings: dict, *, mesh_fallback: bool = False, asset_references=None
+        self, target_object, depsgraph, name: str, timings: dict, *, mesh_fallback: bool = False,
+        asset_references=None, requested=()
     ) -> BridgeGeometryOutput:
         start = time.perf_counter()
         evaluated = target_object.evaluated_get(depsgraph)
@@ -1610,6 +1612,11 @@ class BridgeWorker:
         timings["geometry_access_ms"] = elapsed_ms(start)
 
         start = time.perf_counter()
+        if requested:
+            collect_spatial(output, geometry, requested)
+            if "mesh" not in requested and "instances" not in requested:
+                timings["build_parts_ms"] = elapsed_ms(start)
+                return output
         traversal = GeometryTraversal(
             depsgraph, lambda mesh: self.extract_local_render_buffers_for_mesh(mesh, timings), output, asset_references
         )
@@ -1796,10 +1803,18 @@ class BridgeWorker:
 
     def evaluate_working_target(self, inputs, target, modifier, descriptor, supports_curve, mesh_fallback, resolve_ms):
         start = time.perf_counter()
+        point_source = None
+        if inputs.input_points is not None:
+            if inputs.owner_curve or any(b.get("source_kind") in {
+                "static_mesh_component", "embedded_spline", "spline_component"
+            } for b in inputs.bindings):
+                raise ValueError("Point input and another owner geometry override cannot be combined")
+            point_source = apply_input_points(target, inputs.input_points)
         if inputs.bindings:
             self.apply_geometry_binding_payloads(target, inputs.bindings)
-        if supports_curve and inputs.owner_curve and not any(b.get("source_kind") in {"embedded_spline", "spline_component"}
-                                      for b in inputs.bindings):
+        if supports_curve and inputs.owner_curve and not any(
+            b.get("source_kind") in {"embedded_spline", "spline_component"} for b in inputs.bindings
+        ):
             self.apply_curve_owner_payload(target, inputs.owner_curve)
         self.apply_geometry_nodes_inputs(target, modifier, inputs.values)
         with bind_asset_proxies(target, modifier, inputs) as references:
@@ -1819,8 +1834,10 @@ class BridgeWorker:
             extract_timings = make_extract_timing_breakdown()
             output = self.extract_geometry_output(
                 target, depsgraph, str(descriptor["object_name"]), extract_timings, mesh_fallback=mesh_fallback,
-                asset_references=references,
+                asset_references=references, requested=inputs.outputs,
             )
+            if "points" in inputs.outputs:
+                resolve_point_origins(output, point_source)
             timings["timing_worker_extract_ms"] = elapsed_ms(start)
             return output, timings, extract_timings
 
@@ -1939,8 +1956,8 @@ class BridgeWorker:
         outputs = payload.get("outputs")
         if not request_id or not source_handle:
             raise ValueError("Evaluation requires a request ID and a source handle")
-        if not isinstance(outputs, list) or not outputs or not set(outputs) <= {"mesh", "instances"}:
-            raise ValueError("Select mesh, instances, or both for geometry evaluation")
+        if not isinstance(outputs, list) or not outputs or not set(outputs) <= {"mesh", "instances", "points", "curves"}:
+            raise ValueError("Select at least one supported geometry output")
 
         source = self.loaded_sources.get(source_handle)
         if source is None:
@@ -1970,6 +1987,10 @@ class BridgeWorker:
             inputs, mesh_fallback="mesh" in outputs, evaluation_id=request_id
         )
         reply = {}
+        if "points" in outputs:
+            reply["points"] = pack_points(output)
+        if "curves" in outputs:
+            reply["curves"] = pack_curves(output)
         if "mesh" in outputs:
             reply["mesh"] = self.publish_mesh(request_id, inputs, output, timings, extract_timings)
             if reply["mesh"] is None:

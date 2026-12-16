@@ -18,6 +18,8 @@ class BridgeGeometryInput:
     owner_curve: dict[str, object]
     bindings: list[dict[str, object]]
     asset_proxies: dict[str, dict] = field(default_factory=dict)
+    input_points: str | None = None
+    outputs: tuple[str, ...] = ()
 
     @classmethod
     def from_payload(cls, payload: dict) -> BridgeGeometryInput:
@@ -36,6 +38,7 @@ class BridgeGeometryInput:
             str(payload.get("target_id") or "").strip(),
             str(payload.get("component_handle") or "").strip(),
             dict(values), curve, bindings, proxies,
+            payload.get("input_points"), tuple(payload.get("outputs", ())),
         )
 
 
@@ -68,11 +71,15 @@ class BridgeInstance(NamedTuple):
 class BridgeCurve:
     positions: np.ndarray
     closed: bool
+    smooth: bool = False
+    arrive: np.ndarray | None = None
+    leave: np.ndarray | None = None
 
 
 @dataclass(slots=True)
 class BridgePointCloud:
     positions: np.ndarray
+    source_ids: np.ndarray
 
 
 @dataclass(slots=True)

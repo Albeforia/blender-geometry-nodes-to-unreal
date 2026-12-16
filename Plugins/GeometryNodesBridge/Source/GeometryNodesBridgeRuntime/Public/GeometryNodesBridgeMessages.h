@@ -24,6 +24,7 @@ namespace GeometryNodesBridge
     GEOMETRYNODESBRIDGERUNTIME_API bool ParseGeometryInputDescriptors(
         const TSharedPtr<FJsonObject>& Payload,
         TArray<FBridgeGeometryInputDescriptor>& OutDescriptors);
+    bool ParseSpatialOutput(const FJsonObject& Payload, FBridgeGeometryOutput& Output);
     GEOMETRYNODESBRIDGERUNTIME_API bool ParseCookedMeshMetadata(
         const TSharedPtr<FJsonObject>& Payload,
         TArray<FBridgeMaterialSlotDescriptor>& OutMaterialSlots,
