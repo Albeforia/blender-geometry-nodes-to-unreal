@@ -10,7 +10,7 @@
   "Modules": [
     {
       "Name": "GeometryNodesBridgePCG",
-      "Type": "Runtime",
+      "Type": "Editor",
       "LoadingPhase": "Default"
     }
   ],
