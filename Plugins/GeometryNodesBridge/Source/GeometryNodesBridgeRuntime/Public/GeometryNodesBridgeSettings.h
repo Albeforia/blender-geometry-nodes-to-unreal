@@ -22,7 +22,7 @@ public:
             DisplayName = "Automatically Start Session On Editor Launch",
             ToolTip = "When enabled, Geometry Nodes Bridge will attempt to launch the global Blender session after the Unreal Editor finishes starting."
         ))
-    bool bAutoStartSessionOnEditorLaunch = true;
+    bool bAutoStartSessionOnEditorLaunch = false;
 
     UPROPERTY(
         EditAnywhere,
