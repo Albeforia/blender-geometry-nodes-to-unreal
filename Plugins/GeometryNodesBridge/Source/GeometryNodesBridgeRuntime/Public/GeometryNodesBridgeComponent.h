@@ -158,16 +158,17 @@ public:
         ))
     bool bShareGeneratedBakeMaterials = true;
 
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Bake")
+    // A duplicated source must never update or delete the original actor's outputs.
+    UPROPERTY(DuplicateTransient, VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Bake")
     TSoftObjectPtr<UStaticMesh> BakedStaticMesh;
 
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Bake")
+    UPROPERTY(DuplicateTransient, VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Bake")
     TSoftObjectPtr<AActor> BakedActor;
 
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Bake")
+    UPROPERTY(DuplicateTransient, VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Bake")
     TArray<FGeometryNodesBridgeBakedPrototypeMeshReference> BakedPrototypeMeshes;
 
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Bake")
+    UPROPERTY(DuplicateTransient, VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Bake")
     TArray<FGeometryNodesBridgeGeneratedMaterialReference> GeneratedBakeMaterials;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Bake", meta = (DisplayName = "Hide Preview After Bake"))
@@ -215,11 +216,8 @@ private:
     void UpdateTargetDisplayLabel();
     void SetBridgeStatus(EGeometryNodesBridgeComponentStatus NewStatus, const FString& Message);
     void SyncMaterialOverridesFromCookedSlots();
-    void QueueShowBakedOutputOnNextTick();
-    void CancelPendingBakedOutputVisibilitySwap();
     void SetShowingBakedOutput(bool bInShowingBakedOutput);
     void UpdatePreviewVisibility();
-    void UpdateBakedOutputVisibility();
     void ApplyPreviewMaterials();
     USplineComponent* EnsureBridgeSplineComponent();
     void RemoveOwnedBridgeSplineComponent();
@@ -256,10 +254,9 @@ private:
     UPROPERTY(Transient)
     TMap<FName, TObjectPtr<UUserDefinedEnum>> RuntimeInputEnums;
 
-    UPROPERTY()
+    UPROPERTY(DuplicateTransient)
     bool bShowingBakedOutput = false;
 
-    FTSTicker::FDelegateHandle PendingShowBakedOutputTickerHandle;
     FTSTicker::FDelegateHandle PendingSplineCookTickerHandle;
     TMap<FName, uint32> RuntimeInputEnumHashes;
     FBridgeDecodedMesh LastCookedMesh;

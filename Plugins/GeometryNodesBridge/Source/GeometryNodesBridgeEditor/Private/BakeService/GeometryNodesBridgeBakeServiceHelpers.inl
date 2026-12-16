@@ -813,29 +813,19 @@ namespace
         return static_cast<EComponentMobility::Type>(Component->GetOwner()->GetRootComponent()->Mobility.GetValue());
     }
 
-    void AttachBakedActorToSource(UGeometryNodesBridgeComponent* Component, AActor* BakedActor)
+    void PlaceBakedActor(UGeometryNodesBridgeComponent* Component, AActor* BakedActor)
     {
-        if (Component == nullptr || Component->GetOwner() == nullptr || BakedActor == nullptr)
+        // Older bakes used both actor ownership and attachment to the editor-only source.
+        BakedActor->Modify();
+        if (BakedActor->GetAttachParentActor() == Component->GetOwner())
         {
-            return;
+            BakedActor->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
         }
-
-        AActor* SourceActor = Component->GetOwner();
-        BakedActor->SetActorTransform(SourceActor->GetActorTransform());
-        BakedActor->SetActorLabel(FString::Printf(TEXT("%s Baked"), *GetOwnerSegment(Component)));
-
-        if (USceneComponent* SourceRootComponent = SourceActor->GetRootComponent())
+        if (BakedActor->GetOwner() == Component->GetOwner())
         {
-            BakedActor->AttachToComponent(SourceRootComponent, FAttachmentTransformRules::KeepWorldTransform);
+            BakedActor->SetOwner(nullptr);
         }
-        else
-        {
-            BakedActor->AttachToActor(SourceActor, FAttachmentTransformRules::KeepWorldTransform);
-        }
-
-#if WITH_EDITOR
-        BakedActor->SetFolderPath(SourceActor->GetFolderPath());
-#endif
+        BakedActor->SetActorTransform(Component->GetOwner()->GetActorTransform());
     }
 
     USceneComponent* EnsureActorRootComponent(AActor* Actor, const EComponentMobility::Type Mobility)
@@ -863,38 +853,41 @@ namespace
         return RootComponent;
     }
 
-    AActor* SpawnAttachedActor(UGeometryNodesBridgeComponent* Component, UClass* ActorClass)
+    AActor* FindOrSpawnBakedActor(UGeometryNodesBridgeComponent* Component, UClass* ActorClass)
     {
-        if (Component == nullptr || Component->GetOwner() == nullptr || ActorClass == nullptr)
+        AActor* Source = Component->GetOwner();
+        UWorld* World = Source->GetWorld();
+        if (!World)
         {
             return nullptr;
         }
 
-        AActor* SourceActor = Component->GetOwner();
-        UWorld* World = SourceActor->GetWorld();
-        if (World == nullptr)
+        AActor* Actor = Component->BakedActor.Get();
+        const bool bSpawn = !IsValid(Actor) || Actor->GetClass() != ActorClass;
+        if (bSpawn)
         {
-            return nullptr;
+            FActorSpawnParameters Params;
+            Params.OverrideLevel = Source->GetLevel();
+            Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+            Actor = World->SpawnActor<AActor>(ActorClass, Source->GetActorTransform(), Params);
+            if (!Actor)
+            {
+                return nullptr;
+            }
+            Actor->SetActorLabel(FString::Printf(TEXT("%s Baked"), *GetOwnerSegment(Component)));
+            Actor->SetFolderPath(Source->GetFolderPath());
         }
 
-        FActorSpawnParameters SpawnParameters;
-        SpawnParameters.Owner = SourceActor;
-        SpawnParameters.OverrideLevel = SourceActor->GetLevel();
-        SpawnParameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-        AActor* BakedActor = World->SpawnActor<AActor>(ActorClass, SourceActor->GetActorTransform(), SpawnParameters);
-        if (BakedActor == nullptr)
+        if (!EnsureActorRootComponent(Actor, GetSourceMobility(Component)))
         {
+            if (bSpawn)
+            {
+                World->EditorDestroyActor(Actor, true);
+            }
             return nullptr;
         }
-
-        if (EnsureActorRootComponent(BakedActor, GetSourceMobility(Component)) == nullptr)
-        {
-            World->EditorDestroyActor(BakedActor, true);
-            return nullptr;
-        }
-
-        AttachBakedActorToSource(Component, BakedActor);
-        return BakedActor;
+        PlaceBakedActor(Component, Actor);
+        return Actor;
     }
 
     FBakedOutputSnapshot CaptureBakedOutputSnapshot(const UGeometryNodesBridgeComponent* Component)
@@ -910,44 +903,6 @@ namespace
         Snapshot.GeneratedMaterials = Component->GeneratedBakeMaterials;
         Snapshot.PrototypeMeshes = Component->BakedPrototypeMeshes;
         return Snapshot;
-    }
-
-    AStaticMeshActor* SpawnOrUpdateBakedActor(UGeometryNodesBridgeComponent* Component, UStaticMesh* StaticMesh)
-    {
-        if (Component == nullptr || Component->GetOwner() == nullptr || StaticMesh == nullptr)
-        {
-            return nullptr;
-        }
-
-        AActor* SourceActor = Component->GetOwner();
-        UWorld* World = SourceActor->GetWorld();
-        if (World == nullptr)
-        {
-            return nullptr;
-        }
-
-        AStaticMeshActor* BakedActor = Cast<AStaticMeshActor>(Component->BakedActor.Get());
-        if (!IsValid(BakedActor) || BakedActor->GetWorld() != World)
-        {
-            FActorSpawnParameters SpawnParameters;
-            SpawnParameters.Owner = SourceActor;
-            SpawnParameters.OverrideLevel = SourceActor->GetLevel();
-            SpawnParameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-            BakedActor = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), SourceActor->GetActorTransform(), SpawnParameters);
-            if (BakedActor == nullptr)
-            {
-                return nullptr;
-            }
-        }
-
-        AttachBakedActorToSource(Component, BakedActor);
-        if (UStaticMeshComponent* StaticMeshComponent = BakedActor->GetStaticMeshComponent())
-        {
-            StaticMeshComponent->SetMobility(GetSourceMobility(Component));
-            StaticMeshComponent->SetStaticMesh(StaticMesh);
-        }
-
-        return BakedActor;
     }
 
     void CollectReferencedPrototypePaths(
@@ -1028,7 +983,8 @@ namespace
         }
     }
 
-    void CleanupReplacedBakedOutput(UGeometryNodesBridgeComponent* Component, const FBakedOutputSnapshot& PreviousOutput)
+    void CleanupReplacedBakedOutput(UGeometryNodesBridgeComponent* Component, const FBakedOutputSnapshot& PreviousOutput,
+        bool bDeleteUnusedAssets = true)
     {
         if (Component == nullptr)
         {
@@ -1044,6 +1000,12 @@ namespace
                     World->EditorDestroyActor(PreviousActor, true);
                 }
             }
+        }
+
+        // A level-wide bake cannot determine which assets are still used by unloaded levels.
+        if (!bDeleteUnusedAssets)
+        {
+            return;
         }
 
         TArray<UObject*> AssetsToDelete;

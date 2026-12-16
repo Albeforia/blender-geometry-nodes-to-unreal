@@ -1,7 +1,5 @@
 #include "GeometryNodesBridgeComponent.h"
 
-#include "Components/PrimitiveComponent.h"
-#include "GameFramework/Actor.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
 
@@ -35,41 +33,11 @@ void UGeometryNodesBridgeComponent::SyncMaterialOverridesFromCookedSlots()
     MaterialOverrides = MoveTemp(UpdatedOverrides);
 }
 
-void UGeometryNodesBridgeComponent::QueueShowBakedOutputOnNextTick()
-{
-    CancelPendingBakedOutputVisibilitySwap();
-
-    PendingShowBakedOutputTickerHandle = FTSTicker::GetCoreTicker().AddTicker(
-        FTickerDelegate::CreateWeakLambda(
-            this,
-            [this](const float)
-            {
-                PendingShowBakedOutputTickerHandle.Reset();
-                SetShowingBakedOutput(true);
-                return false;
-            }),
-        0.0f);
-}
-
-void UGeometryNodesBridgeComponent::CancelPendingBakedOutputVisibilitySwap()
-{
-    if (PendingShowBakedOutputTickerHandle.IsValid())
-    {
-        FTSTicker::GetCoreTicker().RemoveTicker(PendingShowBakedOutputTickerHandle);
-        PendingShowBakedOutputTickerHandle.Reset();
-    }
-}
-
 void UGeometryNodesBridgeComponent::SetShowingBakedOutput(const bool bInShowingBakedOutput)
 {
-    if (!bInShowingBakedOutput)
-    {
-        CancelPendingBakedOutputVisibilitySwap();
-    }
-
+    // Only the procedural preview belongs to the bridge. Designers control the baked actor.
     bShowingBakedOutput = bInShowingBakedOutput;
     UpdatePreviewVisibility();
-    UpdateBakedOutputVisibility();
 }
 
 void UGeometryNodesBridgeComponent::UpdatePreviewVisibility()
@@ -82,30 +50,6 @@ void UGeometryNodesBridgeComponent::UpdatePreviewVisibility()
     const bool bShouldHidePreview = bHidePreviewAfterBake && bShowingBakedOutput && BakedActor.IsValid();
     PreviewMeshComponent->SetVisibility(!bShouldHidePreview);
     PreviewMeshComponent->SetHiddenInGame(bShouldHidePreview);
-}
-
-void UGeometryNodesBridgeComponent::UpdateBakedOutputVisibility()
-{
-    if (AActor* ExistingBakedActor = BakedActor.Get())
-    {
-        const bool bShouldShowBakedOutput = bShowingBakedOutput;
-#if WITH_EDITOR
-        ExistingBakedActor->SetIsTemporarilyHiddenInEditor(!bShouldShowBakedOutput);
-#endif
-        ExistingBakedActor->SetActorHiddenInGame(!bShouldShowBakedOutput);
-
-        TInlineComponentArray<UPrimitiveComponent*> PrimitiveComponents(ExistingBakedActor);
-        for (UPrimitiveComponent* PrimitiveComponent : PrimitiveComponents)
-        {
-            if (PrimitiveComponent == nullptr)
-            {
-                continue;
-            }
-
-            PrimitiveComponent->SetVisibility(bShouldShowBakedOutput);
-            PrimitiveComponent->SetHiddenInGame(!bShouldShowBakedOutput);
-        }
-    }
 }
 
 void UGeometryNodesBridgeComponent::ApplyPreviewMaterials()

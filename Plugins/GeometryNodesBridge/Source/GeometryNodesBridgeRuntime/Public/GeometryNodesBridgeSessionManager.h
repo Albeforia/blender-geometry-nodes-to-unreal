@@ -43,6 +43,8 @@ public:
     const FBridgeGeometryOutput* FindCachedGeometryOutput(const UGeometryNodesBridgeComponent* Component) const;
 
 private:
+    friend class FGeometryNodesBridgeBakeService;
+
     enum class EBridgeManagerRequestKind : uint8
     {
         EnsureSourceLoaded,

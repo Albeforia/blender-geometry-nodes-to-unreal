@@ -1,10 +1,12 @@
 #include "Tests/GeometryNodesBridgeAutomationTestSupport.h"
 
 #include "GeometryNodesBridgeActor.h"
+#include "GeometryNodesBridgeBakeService.h"
 #include "GeometryNodesBridgeComponent.h"
 #include "GeometryNodesBridgeSource.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "Components/StaticMeshComponent.h"
 #include "Components/SplineComponent.h"
 #include "UObject/Package.h"
 #include "Misc/AutomationTest.h"
@@ -104,6 +106,36 @@ namespace
         }
 
         return true;
+    }
+
+    bool VerifyIndependentRebake(UGeometryNodesBridgeComponent* Component)
+    {
+        AActor* Source = Component->GetOwner();
+        AActor* Output = Component->BakedActor.Get();
+        if (!Source->IsEditorOnly() || !Output || Output->IsEditorOnly()
+            || Output->GetLevel() != Source->GetLevel() || Output->GetOwner() || Output->GetAttachParentActor())
+        {
+            return false;
+        }
+
+        // Both StaticMesh and InstancedHierarchy should keep designer-owned visibility.
+        UStaticMeshComponent* Mesh = Output->FindComponentByClass<UStaticMeshComponent>();
+        if (!Mesh)
+        {
+            return false;
+        }
+        Output->SetActorHiddenInGame(true);
+        Mesh->SetVisibility(false);
+        const FTransform Before = Output->GetActorTransform();
+        const FTransform SourceTransform = Source->GetActorTransform();
+        Source->AddActorWorldOffset(FVector(100.0, 0.0, 0.0));
+        const bool bIndependent = !Source->GetActorTransform().Equals(SourceTransform) && Output->GetActorTransform().Equals(Before);
+        Source->SetActorTransform(SourceTransform);
+        const bool bRebaked = FGeometryNodesBridgeBakeService::BakeComponent(Component);
+        const bool bPreserved = bRebaked && Component->BakedActor.Get() == Output
+            && Output->GetActorTransform().Equals(Source->GetActorTransform()) && Output->IsHidden()
+            && IsValid(Mesh) && !Mesh->GetVisibleFlag();
+        return bIndependent && bPreserved;
     }
 
     bool HasStaticBakeOutput(const UGeometryNodesBridgeComponent* Component)
@@ -248,6 +280,11 @@ namespace
 
                 if (HasStaticBakeOutput(Component))
                 {
+                    if (!VerifyIndependentRebake(Component))
+                    {
+                        Fail(TEXT("Static output lost its independence or visibility during rebake."));
+                        return;
+                    }
                     ClearAutomationContext(Component);
 
                     if (!IsDiscoverableBakeAsset(Component->BakedStaticMesh.ToSoftObjectPath()))
@@ -409,6 +446,13 @@ namespace
 
                 if (GeometryNodesBridgeAutomation::HasInstancedBakeOutput(Primary))
                 {
+                    const int32 Count = GeometryNodesBridgeAutomation::CountInstancesAcrossHismComponents(Primary->BakedActor.Get());
+                    if (!VerifyIndependentRebake(Primary)
+                        || GeometryNodesBridgeAutomation::CountInstancesAcrossHismComponents(Primary->BakedActor.Get()) != Count)
+                    {
+                        Fail(TEXT("Instanced output lost its independence, visibility or instance count during rebake."));
+                        return;
+                    }
                     ClearAutomationContext(Primary);
 
                     if (!Primary->BakedStaticMesh.ToSoftObjectPath().IsNull())

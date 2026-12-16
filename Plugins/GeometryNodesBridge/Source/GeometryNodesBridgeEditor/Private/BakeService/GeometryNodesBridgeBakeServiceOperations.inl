@@ -1,39 +1,61 @@
 bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponent* Component)
 {
+    return BakeOutput(Component, nullptr);
+}
+
+bool FGeometryNodesBridgeBakeService::BakeOutput(
+    UGeometryNodesBridgeComponent* Component, const FBridgeGeometryOutput* Evaluation)
+{
     check(IsInGameThread());
-    if (Component == nullptr || Component->GetOwner() == nullptr)
+    if (!IsValid(Component) || !IsValid(Component->GetOwner()))
     {
         return false;
     }
 
     const FBakedOutputSnapshot PreviousOutput = CaptureBakedOutputSnapshot(Component);
-    const bool bWasShowingBakedOutput = Component->bShowingBakedOutput;
+    if (AActor* Previous = PreviousOutput.Actor.Get())
+    {
+        if (Previous->GetLevel() != Component->GetOwner()->GetLevel() || Previous->IsEditorOnly())
+        {
+            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error,
+                TEXT("The baked actor must be a runtime actor in the same level as its source."));
+            return false;
+        }
+    }
+
+    Component->Modify();
     FNewBridgeBakePackages NewPackages;
     FString MaterialError;
 
     if (Component->BakeOutputMode == EGeometryNodesBridgeBakeOutputMode::StaticMesh)
     {
-        if (!Component->HasCookedMesh())
+        if (Evaluation ? !Evaluation->PreviewMesh.IsSet() : !Component->HasCookedMesh())
         {
+            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("No mesh is available to bake."));
             return false;
         }
-
+        const FBridgeDecodedMesh& Mesh = Evaluation ? Evaluation->PreviewMesh.GetValue() : Component->GetLastCookedMesh();
+        if (Mesh.Triangles.IsEmpty() || Mesh.Sections.IsEmpty())
+        {
+            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("The mesh has no triangles or sections to bake."));
+            return false;
+        }
         const FString BakeFolderPath = BuildBakeFolderPath(Component);
 
         FResolvedBakeMaterials ResolvedMaterialState;
-        if (!ResolveMaterialsForSlots(Component, Component->LastCookedMaterialSlots, NewPackages, ResolvedMaterialState, MaterialError))
+        if (!ResolveMaterialsForSlots(Component, Mesh.MaterialSlots, NewPackages, ResolvedMaterialState, MaterialError))
         {
             Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, MaterialError);
             return false;
         }
 
         const TArray<UMaterialInterface*> ResolvedMaterials =
-            BuildResolvedMaterialsForSlotList(Component->LastCookedMaterialSlots, ResolvedMaterialState);
+            BuildResolvedMaterialsForSlotList(Mesh.MaterialSlots, ResolvedMaterialState);
         UStaticMesh* StaticMesh = BuildOrUpdateStaticMeshAsset(
             FString::Printf(TEXT("%s/Meshes"), *BakeFolderPath),
             FString::Printf(TEXT("SM_%s"), *GetOwnerSegment(Component)),
-            Component->GetLastCookedMesh(),
-            Component->LastCookedMaterialSlots,
+            Mesh,
+            Mesh.MaterialSlots,
             ResolvedMaterials,
             NewPackages);
         if (StaticMesh == nullptr)
@@ -42,13 +64,15 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
             return false;
         }
 
-        AStaticMeshActor* BakedActor = SpawnOrUpdateBakedActor(Component, StaticMesh);
+        AStaticMeshActor* BakedActor = Cast<AStaticMeshActor>(FindOrSpawnBakedActor(Component, AStaticMeshActor::StaticClass()));
         if (BakedActor == nullptr)
         {
             Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to spawn or update the baked static mesh actor."));
             return false;
         }
 
+        BakedActor->GetStaticMeshComponent()->Modify();
+        BakedActor->GetStaticMeshComponent()->SetStaticMesh(StaticMesh);
         Component->BakedStaticMesh = StaticMesh;
         Component->BakedActor = BakedActor;
         Component->BakedPrototypeMeshes.Reset();
@@ -59,7 +83,7 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
     }
     else
     {
-        const FBridgeGeometryOutput* InstanceBake =
+        const FBridgeGeometryOutput* InstanceBake = Evaluation ? Evaluation :
             FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().FindCachedGeometryOutput(Component);
         if (InstanceBake == nullptr || !InstanceBake->HasInstances())
         {
@@ -100,30 +124,13 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
         TMap<int32, TArray<FTransform>> PlacementsByPrototypeIndex;
         for (const FBridgeInstance& Placement : InstanceBake->Instances)
         {
-            if (Placement.PrototypeIndex >= 0 && Placement.PrototypeIndex < InstanceBake->Meshes.Num())
+            if (!InstanceBake->Meshes.IsValidIndex(Placement.PrototypeIndex))
             {
-                PlacementsByPrototypeIndex.FindOrAdd(Placement.PrototypeIndex).Add(Placement.Transform);
+                Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Invalid instance prototype."));
+                return false;
             }
+            PlacementsByPrototypeIndex.FindOrAdd(Placement.PrototypeIndex).Add(Placement.Transform);
         }
-
-        AActor* BakedActor = SpawnAttachedActor(Component, AActor::StaticClass());
-        if (BakedActor == nullptr)
-        {
-            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to spawn the baked instanced actor."));
-            return false;
-        }
-
-        USceneComponent* RootComponent = EnsureActorRootComponent(BakedActor, GetSourceMobility(Component));
-        if (RootComponent == nullptr)
-        {
-            if (UWorld* World = BakedActor->GetWorld())
-            {
-                World->EditorDestroyActor(BakedActor, true);
-            }
-            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to initialize the baked instanced actor root."));
-            return false;
-        }
-
         const FString SourceScopeKey = BuildSourceScopeKey(Component);
         TArray<FGeometryNodesBridgeBakedPrototypeMeshReference> PrototypeReferences;
         PrototypeReferences.Reserve(InstanceBake->Meshes.Num());
@@ -133,7 +140,8 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
             const FBridgeMeshPrototype& Prototype = InstanceBake->Meshes[PrototypeIndex];
             if (Prototype.PrototypeKey.IsEmpty())
             {
-                continue;
+                Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Missing prototype key."));
+                return false;
             }
 
             const bool bIsInputAsset = Prototype.Type == EBridgePrototypeType::UnrealAssetReference;
@@ -156,10 +164,6 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
             }
             if (SharedMesh == nullptr)
             {
-                if (UWorld* World = BakedActor->GetWorld())
-                {
-                    World->EditorDestroyActor(BakedActor, true);
-                }
                 Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to build a shared prototype mesh asset."));
                 return false;
             }
@@ -170,29 +174,46 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
             PrototypeReference.Mesh = SharedMesh;
             PrototypeReference.bIsInputAsset = bIsInputAsset;
             PrototypeReferences.Add(MoveTemp(PrototypeReference));
+        }
 
-            const TArray<FTransform>* InstanceTransforms = PlacementsByPrototypeIndex.Find(PrototypeIndex);
-            if (InstanceTransforms == nullptr || InstanceTransforms->IsEmpty())
+        // Resolve all assets before changing the existing actor or any of its components.
+        AActor* BakedActor = FindOrSpawnBakedActor(Component, AActor::StaticClass());
+        if (!BakedActor)
+        {
+            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to create the instanced output."));
+            return false;
+        }
+
+        TInlineComponentArray<UHierarchicalInstancedStaticMeshComponent*> ExistingComponents(BakedActor);
+        TMap<FName, UHierarchicalInstancedStaticMeshComponent*> Unused;
+        for (UHierarchicalInstancedStaticMeshComponent* Existing : ExistingComponents)
+        {
+            if (Existing->GetName().StartsWith(BakedHismComponentNamePrefix))
             {
-                continue;
+                Unused.Add(Existing->GetFName(), Existing);
             }
+        }
 
-            UHierarchicalInstancedStaticMeshComponent* HismComponent = NewObject<UHierarchicalInstancedStaticMeshComponent>(
-                BakedActor,
-                *FString::Printf(TEXT("%s_%d"), BakedHismComponentNamePrefix, PrototypeIndex),
-                RF_Transactional);
-            if (HismComponent == nullptr)
+        for (const auto& Entry : PlacementsByPrototypeIndex)
+        {
+            const int32 PrototypeIndex = Entry.Key;
+            const FBridgeMeshPrototype& Prototype = InstanceBake->Meshes[PrototypeIndex];
+            UStaticMesh* SharedMesh = PrototypeReferences[PrototypeIndex].Mesh.Get();
+            const bool bIsInputAsset = Prototype.Type == EBridgePrototypeType::UnrealAssetReference;
+            const FName Name(*FString::Printf(TEXT("%s_%d"), BakedHismComponentNamePrefix, PrototypeIndex));
+            UHierarchicalInstancedStaticMeshComponent* HismComponent = nullptr;
+            if (Unused.RemoveAndCopyValue(Name, HismComponent))
             {
-                if (UWorld* World = BakedActor->GetWorld())
-                {
-                    World->EditorDestroyActor(BakedActor, true);
-                }
-                Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to allocate a baked HISM component."));
-                return false;
+                HismComponent->Modify();
+                HismComponent->ClearInstances();
+                HismComponent->EmptyOverrideMaterials();
             }
-
-            BakedActor->AddInstanceComponent(HismComponent);
-            HismComponent->SetupAttachment(RootComponent);
+            else
+            {
+                HismComponent = NewObject<UHierarchicalInstancedStaticMeshComponent>(BakedActor, Name, RF_Transactional);
+                BakedActor->AddInstanceComponent(HismComponent);
+                HismComponent->SetupAttachment(BakedActor->GetRootComponent());
+            }
             HismComponent->SetMobility(GetSourceMobility(Component));
             HismComponent->SetCanEverAffectNavigation(false);
             HismComponent->SetStaticMesh(SharedMesh);
@@ -217,13 +238,17 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
                 }
             }
 
-            HismComponent->RegisterComponent();
-            for (const FTransform& Transform : *InstanceTransforms)
+            if (!HismComponent->IsRegistered())
             {
-                HismComponent->AddInstance(Transform);
+                HismComponent->RegisterComponent();
             }
+            HismComponent->AddInstances(Entry.Value, false);
         }
-
+        for (const auto& Entry : Unused)
+        {
+            BakedActor->RemoveInstanceComponent(Entry.Value);
+            Entry.Value->DestroyComponent();
+        }
         Component->BakedActor = BakedActor;
         Component->BakedStaticMesh = nullptr;
         Component->BakedPrototypeMeshes = MoveTemp(PrototypeReferences);
@@ -236,17 +261,8 @@ bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponen
                 InstanceBake->Instances.Num(), BoundMeshes.Num()));
     }
 
-    if (bWasShowingBakedOutput)
-    {
-        Component->SetShowingBakedOutput(true);
-    }
-    else
-    {
-        Component->SetShowingBakedOutput(false);
-        Component->QueueShowBakedOutputOnNextTick();
-    }
-
-    CleanupReplacedBakedOutput(Component, PreviousOutput);
+    Component->SetShowingBakedOutput(true);
+    CleanupReplacedBakedOutput(Component, PreviousOutput, /*bDeleteUnusedAssets=*/Evaluation == nullptr);
     if (!Component->ShouldUseAutomationScratchBakeRoot() && !NewPackages.Save())
     {
         Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error,

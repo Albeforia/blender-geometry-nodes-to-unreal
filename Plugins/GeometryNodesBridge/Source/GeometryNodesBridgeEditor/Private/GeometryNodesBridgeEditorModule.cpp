@@ -94,6 +94,7 @@ public:
 
     virtual void ShutdownModule() override
     {
+        FGeometryNodesBridgeBakeService::CancelBakeAll();
         if (FModuleManager::Get().IsModuleLoaded(TEXT("GeometryNodesBridgeRuntime")))
         {
             FGeometryNodesBridgeRuntimeModule::Get().SetBakeBridgeComponentDelegate(FGeometryNodesBridgeBakeComponentDelegate());
@@ -195,6 +196,15 @@ private:
 
     void PopulateGeometryNodesBridgeMenu(UToolMenu* Menu)
     {
+        FToolMenuSection& BakeSection = Menu->AddSection(TEXT("Bake"), FText::FromString(TEXT("Bake")));
+        BakeSection.AddMenuEntry(
+            TEXT("GeometryNodesBridgeBakeAll"),
+            FText::FromString(TEXT("Bake All")),
+            FText::FromString(TEXT("Re-evaluate and bake every Bridge actor in the current map and loaded sublevels. Save All before packaging.")),
+            FSlateIcon(),
+            FUIAction(FExecuteAction::CreateStatic(&FGeometryNodesBridgeBakeService::BakeAll),
+                FCanExecuteAction::CreateStatic(&FGeometryNodesBridgeBakeService::CanBakeAll)));
+
         FToolMenuSection& Section = Menu->AddSection(TEXT("Session"), FText::FromString(TEXT("Session")));
         Section.AddEntry(BuildSessionStatusEntry());
         Section.AddSeparator(TEXT("GeometryNodesBridgeStatusSeparator"));

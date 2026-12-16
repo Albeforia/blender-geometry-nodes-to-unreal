@@ -15,6 +15,8 @@ class GEOMETRYNODESBRIDGERUNTIME_API AGeometryNodesBridgeActor : public AActor
 public:
     AGeometryNodesBridgeActor();
 
+    virtual bool IsEditorOnly() const override { return true; }
+
     UFUNCTION(BlueprintCallable, Category = "Geometry Nodes Bridge")
     void RefreshInputSchema();
 

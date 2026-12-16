@@ -338,7 +338,6 @@ void UGeometryNodesBridgeComponent::OnRegister()
     }
 
     UpdatePreviewVisibility();
-    UpdateBakedOutputVisibility();
 }
 
 void UGeometryNodesBridgeComponent::RefreshInputSchema()
@@ -583,7 +582,6 @@ void UGeometryNodesBridgeComponent::OnComponentDestroyed(const bool bDestroyingH
     {
         FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().ReleaseComponentState(this);
     }
-    CancelPendingBakedOutputVisibilitySwap();
     ResetBridgeData(false);
     Super::OnComponentDestroyed(bDestroyingHierarchy);
 }
@@ -1635,7 +1633,6 @@ bool UGeometryNodesBridgeComponent::ImportCurveOwnerData(USplineComponent* Splin
 void UGeometryNodesBridgeComponent::ResetBridgeData(const bool bClearTargetSelection)
 {
     CancelPendingSplineCook();
-    CancelPendingBakedOutputVisibilitySwap();
     UnbindSplineComponentDelegates();
     ResetObservedGeometryTracking();
     RemoveOwnedBridgeSplineComponent();
