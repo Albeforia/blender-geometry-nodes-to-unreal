@@ -358,7 +358,7 @@ void FGeometryNodesBridgeSessionManager::NotifyTargetChanged(UGeometryNodesBridg
     Component->InputSchema.Reset();
     Component->GeometryInputDescriptors.Reset();
     Component->GeometryBindings.Reset();
-    Component->ApplyCurveOwnerDescription(Component->TargetId, FBridgeTargetCapabilities(), false);
+    Component->ApplyCurveOwnerDescription(FBridgeTargetCapabilities());
     Component->RebuildInputValues(false);
     Component->UpdateTargetDisplayLabel();
     if (Component->PreviewMeshComponent != nullptr)

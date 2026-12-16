@@ -72,7 +72,7 @@ bool FGeometryNodesBridgeSessionManager::TryApplyCachedTargetDescription(
     Component->SchemaTargetId = Component->TargetId;
     Component->RebuildInputValues(bPreserveInputValues);
     Component->RebuildGeometryBindings(bPreserveInputValues);
-    const FString CurveOwnerStatus = Component->ApplyCurveOwnerDescription(Component->TargetId, CachedSchema->Capabilities, bPreserveInputValues);
+    const FString CurveOwnerStatus = Component->ApplyCurveOwnerDescription(CachedSchema->Capabilities);
     Component->SetBridgeStatus(
         EGeometryNodesBridgeComponentStatus::Ready,
         FString::Printf(
@@ -247,7 +247,7 @@ void FGeometryNodesBridgeSessionManager::ApplySourceCacheToComponents(
             Component->InputSchema.Reset();
             Component->GeometryInputDescriptors.Reset();
             Component->GeometryBindings.Reset();
-            Component->ApplyCurveOwnerDescription(Component->TargetId, FBridgeTargetCapabilities(), false);
+            Component->ApplyCurveOwnerDescription(FBridgeTargetCapabilities());
             Component->RebuildInputValues(false);
             if (Component->PreviewMeshComponent != nullptr)
             {
@@ -261,7 +261,7 @@ void FGeometryNodesBridgeSessionManager::ApplySourceCacheToComponents(
             Component->InputSchema.Reset();
             Component->GeometryInputDescriptors.Reset();
             Component->GeometryBindings.Reset();
-            Component->ApplyCurveOwnerDescription(Component->TargetId, FBridgeTargetCapabilities(), false);
+            Component->ApplyCurveOwnerDescription(FBridgeTargetCapabilities());
             Component->RebuildInputValues(false);
             if (Component->PreviewMeshComponent != nullptr)
             {
@@ -277,7 +277,7 @@ void FGeometryNodesBridgeSessionManager::ApplySourceCacheToComponents(
             Component->InputSchema.Reset();
             Component->GeometryInputDescriptors.Reset();
             Component->GeometryBindings.Reset();
-            Component->ApplyCurveOwnerDescription(Component->TargetId, FBridgeTargetCapabilities(), false);
+            Component->ApplyCurveOwnerDescription(FBridgeTargetCapabilities());
             Component->RebuildInputValues(false);
             if (Component->PreviewMeshComponent != nullptr)
             {

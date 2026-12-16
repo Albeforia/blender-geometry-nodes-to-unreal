@@ -1,6 +1,7 @@
 #include "GeometryNodesBridgeActor.h"
 #include "GeometryNodesBridgeComponent.h"
 #include "GeometryNodesBridgeMessages.h"
+#include "Components/SplineComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/StaticMesh.h"
@@ -11,6 +12,9 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
 #include "ProceduralMeshComponent.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
+#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "UObject/Package.h"
 
@@ -18,6 +22,11 @@
 
 struct FGeometryNodesBridgeComponentTestAccess
 {
+    static void ApplyCurveOwnerDescription(UGeometryNodesBridgeComponent* Component, const FBridgeTargetCapabilities& Capabilities)
+    {
+        Component->ApplyCurveOwnerDescription(Capabilities);
+    }
+
     static void RebuildInputValues(UGeometryNodesBridgeComponent* Component, const bool bPreserveExistingValues)
     {
         Component->RebuildInputValues(bPreserveExistingValues);
@@ -181,6 +190,86 @@ namespace
 
         return Descriptor;
     }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGeometryNodesBridgeSavedSchemaTest,
+    "GeometryNodesBridge.Editor.Component.SavedSchema",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FGeometryNodesBridgeSavedSchemaTest::RunTest(const FString& Parameters)
+{
+    UGeometryNodesBridgeComponent* Original = NewObject<UGeometryNodesBridgeComponent>();
+    Original->TargetId = TEXT("Fence");
+    Original->SchemaTargetId = Original->TargetId;
+    Original->AvailableTargets.AddDefaulted_GetRef().TargetId = Original->TargetId;
+    Original->GeometryInputDescriptors = {
+        MakeGeometryDescriptor(EmbeddedInputId, TEXT("Path"), {EGeometryNodesBridgeGeometrySourceKind::EmbeddedSpline})};
+    Original->TargetCapabilities.TargetKind = EGeometryNodesBridgeTargetKind::CurveOwner;
+    Original->TargetCapabilities.bSupportsCurveOwner = true;
+
+    TArray<uint8> Bytes;
+    FMemoryWriter Writer(Bytes, true);
+    FObjectAndNameAsStringProxyArchive Save(Writer, false);
+    Original->SerializeScriptProperties(Save);
+
+    UGeometryNodesBridgeComponent* Reloaded = NewObject<UGeometryNodesBridgeComponent>();
+    FMemoryReader Reader(Bytes, true);
+    FObjectAndNameAsStringProxyArchive Load(Reader, false);
+    Load.SetCustomVersions(Save.GetCustomVersions());
+    Reloaded->SerializeScriptProperties(Load);
+    TestEqual(TEXT("Saved schema matches selected target"), Reloaded->SchemaTargetId, Original->TargetId);
+    TestEqual(TEXT("Target options survive reload"), Reloaded->AvailableTargets.Num(), 1);
+    TestEqual(TEXT("Geometry descriptors survive reload"), Reloaded->GeometryInputDescriptors.Num(), 1);
+    TestTrue(TEXT("Spline editing is available before connecting"), Reloaded->TargetCapabilities.bSupportsCurveOwner);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FGeometryNodesBridgeEmbeddedSplineTest,
+    "GeometryNodesBridge.Editor.Component.EmbeddedSplineInitializedOnce",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FGeometryNodesBridgeEmbeddedSplineTest::RunTest(const FString& Parameters)
+{
+    UWorld* World = FAutomationEditorCommonUtils::CreateNewMap();
+    if (!TestNotNull(TEXT("Created editor world"), World))
+    {
+        return false;
+    }
+    AGeometryNodesBridgeActor* Actor = World->SpawnActor<AGeometryNodesBridgeActor>(
+        AGeometryNodesBridgeActor::StaticClass(), FTransform::Identity, MakeTransientSpawnParameters(World));
+    if (!TestNotNull(TEXT("Spawned bridge actor"), Actor))
+    {
+        return false;
+    }
+
+    FBridgeTargetCapabilities Capabilities;
+    Capabilities.TargetKind = EGeometryNodesBridgeTargetKind::CurveOwner;
+    Capabilities.bSupportsCurveOwner = true;
+    Capabilities.OwnerCurve.CurveType = EGeometryNodesBridgeCurveType::Bezier;
+    Capabilities.OwnerCurve.Points.SetNum(2);
+    const FVector Initial(200, 50, 0);
+    Capabilities.OwnerCurve.Points[1].Position = Initial;
+    using FAccess = FGeometryNodesBridgeComponentTestAccess;
+    FAccess::ApplyCurveOwnerDescription(Actor->GetBridgeComponent(), Capabilities);
+    if (USplineComponent* Spline = Actor->GetBridgeSplineComponent(); TestNotNull(TEXT("Created embedded spline"), Spline))
+    {
+        const auto Local = ESplineCoordinateSpace::Local;
+        TestEqual(TEXT("New spline imports Blender points"), Spline->GetLocationAtSplinePoint(1, Local), Initial);
+        Capabilities.OwnerCurve.Points[1].Position = FVector(300, 0, 0);
+        FAccess::ApplyCurveOwnerDescription(Actor->GetBridgeComponent(), Capabilities);
+        TestEqual(TEXT("Refresh preserves even an untouched spline"), Spline->GetLocationAtSplinePoint(1, Local), Initial);
+
+        const FVector Edited(450, 75, 20);
+        Spline->SetLocationAtSplinePoint(1, Edited, Local);
+        FAccess::ApplyCurveOwnerDescription(Actor->GetBridgeComponent(), Capabilities);
+        TestTrue(TEXT("Refresh reuses the same spline"), Actor->GetBridgeSplineComponent() == Spline);
+        TestEqual(TEXT("Refresh preserves local points"), Spline->GetLocationAtSplinePoint(1, Local), Edited);
+    }
+    Actor->Destroy();
+    MarkWorldPackageClean(World);
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

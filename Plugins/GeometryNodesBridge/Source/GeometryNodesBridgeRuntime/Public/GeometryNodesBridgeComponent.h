@@ -96,10 +96,11 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge")
     FString TargetDisplayLabel;
 
-    UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge")
+    // Save the reflected target alongside its values so a level can reopen offline.
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge")
     TArray<FBridgeTargetDescriptor> AvailableTargets;
 
-    UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge")
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge")
     FString SchemaTargetId;
 
     UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge")
@@ -126,13 +127,13 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge")
     TArray<FBridgeInputSchema> InputSchema;
 
-    UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Geometry")
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Geometry")
     TArray<FBridgeGeometryInputDescriptor> GeometryInputDescriptors;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Geometry")
     TArray<FGeometryNodesBridgeGeometryBinding> GeometryBindings;
 
-    UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Spline")
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Geometry Nodes Bridge|Spline")
     FBridgeTargetCapabilities TargetCapabilities;
 
     UPROPERTY(EditAnywhere, Category = "Geometry Nodes Bridge", meta = (FixedLayout, GeometryNodesBridgeGroupedLayout))
@@ -206,8 +207,8 @@ private:
         FString& OutBindingPayloadHash,
         FString& OutErrorMessage,
         TMap<FString, FBridgeAssetProxy>* OutAssetProxies = nullptr) const;
-    FString ApplyCurveOwnerDescription(const FString& InTargetId, const FBridgeTargetCapabilities& InCapabilities, bool bPreserveExistingSplineState);
-    bool ImportCurveOwnerData(const FBridgeCurveOwnerData& InCurveData, FString& OutCurveHash);
+    FString ApplyCurveOwnerDescription(const FBridgeTargetCapabilities& InCapabilities);
+    bool ImportCurveOwnerData(USplineComponent* SplineComponent, const FBridgeCurveOwnerData& InCurveData);
     FString GetSourceHandle() const;
     const FBridgeTargetDescriptor* FindTargetDescriptor(const FString& InTargetId) const;
     const FBridgeGeometryInputDescriptor* FindGeometryInputDescriptor(const FString& InInputId) const;
@@ -262,8 +263,6 @@ private:
     FTSTicker::FDelegateHandle PendingSplineCookTickerHandle;
     TMap<FName, uint32> RuntimeInputEnumHashes;
     FBridgeDecodedMesh LastCookedMesh;
-    FString ImportedCurveTargetId;
-    FString ImportedCurveHash;
     FString AutomationRunLabel;
     FString AutomationScenarioId;
     FString AutomationActionKind;
@@ -273,7 +272,6 @@ private:
     bool bHasValidCookedMesh = false;
     bool bPendingBakeAfterCook = false;
     bool bPendingInstancedBake = false;
-    bool bSplineEditedSinceImport = false;
     bool bSuppressSplineNotifications = false;
     bool bSuppressPostEditNotifications = false;
     TArray<TWeakObjectPtr<USplineComponent>> ObservedSplineComponents;

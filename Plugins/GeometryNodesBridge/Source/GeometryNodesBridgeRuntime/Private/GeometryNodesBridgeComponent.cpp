@@ -16,6 +16,7 @@
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/SecureHash.h"
 #include "Containers/StringConv.h"
 #include "Modules/ModuleManager.h"
@@ -498,8 +499,7 @@ void UGeometryNodesBridgeComponent::RebuildGeometryBindings(const bool bPreserve
     TMap<FString, FGeometryNodesBridgeGeometryBinding> ExistingBindings;
     for (const FGeometryNodesBridgeGeometryBinding& ExistingBinding : GeometryBindings)
     {
-        // SchemaTargetId is transient. A map reload can rebuild the schema from scratch
-        // while the matching asset bindings are still serialized on the actor.
+        // Keep matching asset selections even when rebuilding the schema from scratch.
         if (!ExistingBinding.InputId.IsEmpty() && (bPreserveExistingValues
             || ExistingBinding.StaticMeshAsset || !ExistingBinding.StaticMeshCollection.IsEmpty()))
         {
@@ -625,9 +625,8 @@ void UGeometryNodesBridgeComponent::PostEditChangeProperty(FPropertyChangedEvent
         // A failed or pending recook must not bake the previous asset selection.
         bHasValidCookedMesh = false;
         SetShowingBakedOutput(false);
-        RefreshObservedSplineComponents();
         FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().ReleaseComponentState(this);
-        ApplyCurveOwnerDescription(TargetId, TargetCapabilities, true);
+        ApplyCurveOwnerDescription(TargetCapabilities);
         if (ConnectionState == EGeometryNodesBridgeConnectionState::Connected)
         {
             SessionManager.RequestCook(this);
@@ -734,12 +733,7 @@ USplineComponent* UGeometryNodesBridgeComponent::EnsureBridgeSplineComponent()
 {
     if (AGeometryNodesBridgeActor* BridgeActor = Cast<AGeometryNodesBridgeActor>(GetOwner()))
     {
-        USplineComponent* SplineComponent = BridgeActor->EnsureBridgeSplineComponent();
-        if (SplineComponent != nullptr)
-        {
-            BindSplineComponentDelegates();
-        }
-        return SplineComponent;
+        return BridgeActor->EnsureBridgeSplineComponent();
     }
 
     if (USplineComponent* ExistingSplineComponent = GetBridgeSplineComponent())
@@ -767,7 +761,6 @@ USplineComponent* UGeometryNodesBridgeComponent::EnsureBridgeSplineComponent()
     SplineComponent->SetUsingAbsoluteScale(false);
     SplineComponent->ComponentTags.AddUnique(TEXT("GeometryNodesBridgeOwnedSpline"));
     SplineComponent->RegisterComponent();
-    BindSplineComponentDelegates();
     return SplineComponent;
 }
 
@@ -808,7 +801,6 @@ void UGeometryNodesBridgeComponent::HandleBridgeSplineChanged()
         return;
     }
 
-    bSplineEditedSinceImport = true;
     QueueCookFromSplineEdit();
 }
 
@@ -1533,29 +1525,23 @@ bool UGeometryNodesBridgeComponent::BuildCurveOwnerDataFromSplineComponent(
     return true;
 }
 
-FString UGeometryNodesBridgeComponent::ApplyCurveOwnerDescription(
-    const FString& InTargetId,
-    const FBridgeTargetCapabilities& InCapabilities,
-    const bool bPreserveExistingSplineState)
+FString UGeometryNodesBridgeComponent::ApplyCurveOwnerDescription(const FBridgeTargetCapabilities& InCapabilities)
 {
     TargetCapabilities = InCapabilities;
-    RefreshObservedSplineComponents();
+    ON_SCOPE_EXIT
+    {
+        RefreshObservedSplineComponents();
+    };
 
     if (TargetCapabilities.TargetKind != EGeometryNodesBridgeTargetKind::CurveOwner)
     {
         RemoveOwnedBridgeSplineComponent();
-        ImportedCurveTargetId.Reset();
-        ImportedCurveHash.Reset();
-        bSplineEditedSinceImport = false;
         return FString();
     }
 
     if (!TargetCapabilities.bSupportsCurveOwner)
     {
         RemoveOwnedBridgeSplineComponent();
-        ImportedCurveTargetId.Reset();
-        ImportedCurveHash.Reset();
-        bSplineEditedSinceImport = false;
         return TargetCapabilities.CompatibilityMessage.IsEmpty()
             ? TEXT(" Curve-owner spline editing is unavailable for this target.")
             : FString::Printf(TEXT(" Curve-owner spline editing unavailable: %s"), *TargetCapabilities.CompatibilityMessage);
@@ -1575,57 +1561,34 @@ FString UGeometryNodesBridgeComponent::ApplyCurveOwnerDescription(
     if (bUseExternalSplineBinding)
     {
         RemoveOwnedBridgeSplineComponent();
-        ImportedCurveTargetId = InTargetId;
-        ImportedCurveHash = MakeCurveOwnerHash(TargetCapabilities.OwnerCurve);
-        bSplineEditedSinceImport = false;
-        RefreshObservedSplineComponents();
         return TEXT(" External spline binding is active.");
     }
 
-    if (EnsureBridgeSplineComponent() == nullptr)
+    const USplineComponent* ExistingSpline = GetBridgeSplineComponent();
+    USplineComponent* SplineComponent = EnsureBridgeSplineComponent();
+    if (!SplineComponent)
     {
-        ImportedCurveTargetId.Reset();
-        ImportedCurveHash.Reset();
-        bSplineEditedSinceImport = false;
         return TEXT(" Curve-owner target is compatible, but the embedded Unreal spline could not be created.");
     }
 
-    const FString IncomingCurveHash = MakeCurveOwnerHash(TargetCapabilities.OwnerCurve);
-    const bool bShouldImportCurve =
-        ImportedCurveTargetId != InTargetId ||
-        !bPreserveExistingSplineState ||
-        !bSplineEditedSinceImport ||
-        ImportedCurveHash.IsEmpty();
-
-    if (bShouldImportCurve)
+    // The Blender curve only seeds a new instance. Existing points belong to the level.
+    if (SplineComponent == ExistingSpline)
     {
-        FString ImportedHash;
-        if (!ImportCurveOwnerData(TargetCapabilities.OwnerCurve, ImportedHash))
-        {
-            return TEXT(" Curve-owner target is compatible, but the embedded Unreal spline could not be initialized.");
-        }
-
-        ImportedCurveTargetId = InTargetId;
-        ImportedCurveHash = ImportedHash.IsEmpty() ? IncomingCurveHash : ImportedHash;
-        RefreshObservedSplineComponents();
-        return TEXT(" Imported owner curve from Blender.");
+        return TEXT(" Preserved embedded spline.");
     }
 
-    ImportedCurveTargetId = InTargetId;
-    if (ImportedCurveHash.IsEmpty())
+    if (!ImportCurveOwnerData(SplineComponent, TargetCapabilities.OwnerCurve))
     {
-        ImportedCurveHash = IncomingCurveHash;
+        RemoveOwnedBridgeSplineComponent();
+        return TEXT(" Curve-owner target is compatible, but the embedded Unreal spline could not be initialized.");
     }
-    RefreshObservedSplineComponents();
-    return TEXT(" Preserved local spline edits.");
+
+    return TEXT(" Imported owner curve from Blender.");
 }
 
-bool UGeometryNodesBridgeComponent::ImportCurveOwnerData(const FBridgeCurveOwnerData& InCurveData, FString& OutCurveHash)
+bool UGeometryNodesBridgeComponent::ImportCurveOwnerData(USplineComponent* SplineComponent, const FBridgeCurveOwnerData& InCurveData)
 {
-    OutCurveHash.Reset();
-
-    USplineComponent* SplineComponent = GetBridgeSplineComponent();
-    if (SplineComponent == nullptr || InCurveData.CurveType != EGeometryNodesBridgeCurveType::Bezier || InCurveData.Points.IsEmpty())
+    if (InCurveData.CurveType != EGeometryNodesBridgeCurveType::Bezier || InCurveData.Points.IsEmpty())
     {
         return false;
     }
@@ -1666,8 +1629,6 @@ bool UGeometryNodesBridgeComponent::ImportCurveOwnerData(const FBridgeCurveOwner
     SplineComponent->UpdateSpline();
 
     bSuppressSplineNotifications = bPreviousSuppressSplineNotifications;
-    bSplineEditedSinceImport = false;
-    OutCurveHash = MakeCurveOwnerHash(InCurveData);
     return true;
 }
 
@@ -1699,9 +1660,6 @@ void UGeometryNodesBridgeComponent::ResetBridgeData(const bool bClearTargetSelec
     bShowingBakedOutput = false;
     RuntimeInputEnums.Reset();
     RuntimeInputEnumHashes.Reset();
-    ImportedCurveTargetId.Reset();
-    ImportedCurveHash.Reset();
-    bSplineEditedSinceImport = false;
     ObservedGeometryDebugSummary = TEXT("No observed reference actors.");
     LastObservedGeometryEvent.Reset();
     InputValues = FInstancedPropertyBag();

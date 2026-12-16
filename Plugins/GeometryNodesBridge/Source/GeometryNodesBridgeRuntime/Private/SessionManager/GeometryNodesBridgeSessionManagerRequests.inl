@@ -337,9 +337,9 @@ bool FGeometryNodesBridgeSessionManager::SendCookRequest(UGeometryNodesBridgeCom
         return false;
     }
 
-    // A target can legitimately expose zero editable inputs. Once we've described the
-    // currently selected target, we should still allow a cook with an empty values payload.
-    if (Component->SchemaTargetId != Component->TargetId)
+    // A saved schema preserves values, but the current session may still need to describe the target.
+    const bool bSameTarget = Component->SchemaTargetId == Component->TargetId;
+    if (!bSameTarget || !TargetSchemaCaches.Contains(MakeTargetSchemaCacheKey(SourceHandle, Component->TargetId)))
     {
         UE_LOG(
             LogGeometryNodesBridge,
@@ -348,7 +348,7 @@ bool FGeometryNodesBridgeSessionManager::SendCookRequest(UGeometryNodesBridgeCom
             *SourceHandle,
             *DescribeBridgeComponentForLog(Component),
             Component->SchemaTargetId.IsEmpty() ? TEXT("<none>") : *Component->SchemaTargetId);
-        return RequestDescribeTarget(Component, Component->SchemaTargetId == Component->TargetId, true, false);
+        return RequestDescribeTarget(Component, bSameTarget, true, false);
     }
 
     FBridgeGeometryInput Input;
@@ -467,9 +467,10 @@ bool FGeometryNodesBridgeSessionManager::SendInstanceBakeRequest(UGeometryNodesB
         return false;
     }
 
-    if (Component->SchemaTargetId != Component->TargetId)
+    const bool bSameTarget = Component->SchemaTargetId == Component->TargetId;
+    if (!bSameTarget || !TargetSchemaCaches.Contains(MakeTargetSchemaCacheKey(SourceHandle, Component->TargetId)))
     {
-        return RequestDescribeTarget(Component, Component->SchemaTargetId == Component->TargetId, false, true);
+        return RequestDescribeTarget(Component, bSameTarget, false, true);
     }
 
     FBridgeGeometryInput Input;

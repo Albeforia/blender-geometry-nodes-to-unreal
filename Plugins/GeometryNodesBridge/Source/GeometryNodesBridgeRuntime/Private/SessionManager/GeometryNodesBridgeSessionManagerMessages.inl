@@ -166,7 +166,7 @@ void FGeometryNodesBridgeSessionManager::HandleSessionMessageReceived(const FGeo
             Component->SchemaTargetId = TargetId;
             Component->RebuildInputValues(bPreserveInputValues);
             Component->RebuildGeometryBindings(bPreserveInputValues);
-            const FString CurveOwnerStatus = Component->ApplyCurveOwnerDescription(TargetId, Capabilities, bPreserveInputValues);
+            const FString CurveOwnerStatus = Component->ApplyCurveOwnerDescription(Capabilities);
             Component->SetBridgeStatus(
                 EGeometryNodesBridgeComponentStatus::Ready,
                 FString::Printf(
