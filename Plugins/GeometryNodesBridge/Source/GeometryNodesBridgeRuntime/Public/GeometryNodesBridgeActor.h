@@ -15,7 +15,10 @@ class GEOMETRYNODESBRIDGERUNTIME_API AGeometryNodesBridgeActor : public AActor
 public:
     AGeometryNodesBridgeActor();
 
-    virtual bool IsEditorOnly() const override { return true; }
+    // The cooker strips objects needed by neither clients nor servers. Overriding
+    // IsEditorOnly() would also hide the live preview in the editor's Game View.
+    virtual bool NeedsLoadForClient() const override { return false; }
+    virtual bool NeedsLoadForServer() const override { return false; }
 
     UFUNCTION(BlueprintCallable, Category = "Geometry Nodes Bridge")
     void RefreshInputSchema();

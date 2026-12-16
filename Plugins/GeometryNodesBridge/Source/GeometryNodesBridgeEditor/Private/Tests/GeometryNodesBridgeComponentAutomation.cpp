@@ -11,6 +11,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/AutomationTest.h"
+#include "PrimitiveSceneProxyDesc.h"
 #include "ProceduralMeshComponent.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -487,6 +488,12 @@ bool FGeometryNodesBridgeMaterialOverrideAutomationTest::RunTest(const FString& 
         BridgeActor->Destroy();
         return false;
     }
+
+    const FPrimitiveSceneProxyDesc PreviewDesc(PreviewMeshComponent);
+    TestFalse(TEXT("Game View does not filter the live preview as editor-only"), PreviewDesc.IsOwnerEditorOnly());
+    TestTrue(TEXT("The live preview is visible in game mode"), PreviewDesc.IsVisible() && !PreviewDesc.IsHidden());
+    TestFalse(TEXT("Client builds exclude the preview"), PreviewMeshComponent->NeedsLoadForClient());
+    TestFalse(TEXT("Server builds exclude the preview"), PreviewMeshComponent->NeedsLoadForServer());
 
     UMaterialInterface* BaseMaterial = UMaterial::GetDefaultMaterial(MD_Surface);
     UMaterialInstanceDynamic* SlotAMaterial = UMaterialInstanceDynamic::Create(BaseMaterial, GetTransientPackage());

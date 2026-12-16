@@ -112,7 +112,8 @@ namespace
     {
         AActor* Source = Component->GetOwner();
         AActor* Output = Component->BakedActor.Get();
-        if (!Source->IsEditorOnly() || !Output || Output->IsEditorOnly()
+        if (Source->IsEditorOnly() || Source->NeedsLoadForClient() || Source->NeedsLoadForServer()
+            || !Output || Output->IsEditorOnly() || !Output->NeedsLoadForClient()
             || Output->GetLevel() != Source->GetLevel() || Output->GetOwner() || Output->GetAttachParentActor())
         {
             return false;
