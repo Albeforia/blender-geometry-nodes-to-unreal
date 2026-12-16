@@ -121,7 +121,7 @@ else {
 
 # Keep the separately licensed worker beside the Unreal plugin. Copy the worker without deleting extra files.
 if (Test-Path -LiteralPath (Join-Path $sourceWorker "geometry_nodes_bridge_server.py")) {
-    $workerArgs = @($sourceWorker, $targetWorker, "/E", "/R:1", "/W:1", "/NP", "/XD", "__pycache__", "/XF", "*.pyc")
+    $workerArgs = @($sourceWorker, $targetWorker, "/E", "/R:1", "/W:1", "/NP", "/XD", "__pycache__", "tests", "/XF", "*.pyc")
     if ($DryRun) {
         $workerArgs += "/L"
     }
