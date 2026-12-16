@@ -2,6 +2,13 @@ void FGeometryNodesBridgeSessionManager::HandleSessionMessageReceived(const FGeo
 {
     FString RequestId;
     TryGetRequestId(Message.Payload, RequestId);
+    if (RequestId.StartsWith(TEXT("Evaluation_")))
+    {
+        // Consume late errors and resize requests here too. They must never restart
+        // the session or trigger an actor bake after the caller has cancelled.
+        HandleEvaluationReply(RequestId, Message);
+        return;
+    }
 
     if (Message.Type == EGeometryNodesBridgeMessageType::SourceLoaded)
     {

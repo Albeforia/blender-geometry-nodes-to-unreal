@@ -34,6 +34,7 @@ bool FGeometryNodesBridgeSessionManager::CreateSession()
 
 void FGeometryNodesBridgeSessionManager::StopSession()
 {
+    FailPendingEvaluations(TEXT("Blender session stopped."));
     PendingRequests.Reset();
     PendingCookRetryComponents.Reset();
     PendingInstanceBakeRetryComponents.Reset();
@@ -90,7 +91,23 @@ bool FGeometryNodesBridgeSessionManager::RestartSession()
 
 void FGeometryNodesBridgeSessionManager::Shutdown()
 {
-    StopSession();
+    if (bShuttingDown)
+    {
+        return;
+    }
+    bShuttingDown = true;
+    FTSTicker::RemoveTicker(EvaluationTicker);
+    EvaluationTicker.Reset();
+    if (Session)
+    {
+        StopSession();
+    }
+    else
+    {
+        FailPendingEvaluations(TEXT("Bridge session manager shut down."));
+    }
+    // There will be no further ticks once the module shuts down.
+    TickEvaluations(0.0f);
 }
 
 void FGeometryNodesBridgeSessionManager::ReleaseComponentState(UGeometryNodesBridgeComponent* Component)

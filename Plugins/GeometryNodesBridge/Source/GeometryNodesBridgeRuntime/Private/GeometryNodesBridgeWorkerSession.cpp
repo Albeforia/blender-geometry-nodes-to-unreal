@@ -380,30 +380,77 @@ void FGeometryNodesBridgeWorkerSession::ListenLoop()
 
 void FGeometryNodesBridgeWorkerSession::SnapshotReply(FGeometryNodesBridgeJsonMessage& Message) const
 {
-    // Read the slot on receipt, before waiting for the next editor tick. No UObjects are accessed here.
-    uint32 Slot = 0;
-    if (!Message.Payload.IsValid() || !Message.Payload->TryGetNumberField(TEXT("slot"), Slot))
+    // Snapshot both channels while the reply still owns its slots. A combined result
+    // must never mix buffers from two evaluations, even when the editor is busy.
+    if (!Message.Payload)
+    {
+        return;
+    }
+    const TSharedPtr<FJsonObject>* Mesh = nullptr;
+    const TSharedPtr<FJsonObject>* Instances = nullptr;
+    if (Message.Type == EGeometryNodesBridgeMessageType::GeometryEvaluated)
+    {
+        if ((Message.Payload->HasField(TEXT("mesh")) && !Message.Payload->TryGetObjectField(TEXT("mesh"), Mesh))
+            || (Message.Payload->HasField(TEXT("instances")) && !Message.Payload->TryGetObjectField(TEXT("instances"), Instances))
+            || (!Mesh && !Instances))
+        {
+            return;
+        }
+    }
+    else if (Message.Type == EGeometryNodesBridgeMessageType::CookComplete)
+    {
+        Mesh = &Message.Payload;
+    }
+    else if (Message.Type == EGeometryNodesBridgeMessageType::InstanceBakeComplete)
+    {
+        Instances = &Message.Payload;
+    }
+    else
     {
         return;
     }
 
     const double StartSeconds = FPlatformTime::Seconds();
-    TSharedRef<FBridgeGeometryOutput> Output = MakeShared<FBridgeGeometryOutput>();
-    if (Message.Type == EGeometryNodesBridgeMessageType::CookComplete)
+    const auto ReadSlot = [](const auto& Region, const TSharedPtr<FJsonObject>& Metadata, auto Read)
     {
-        FBridgeDecodedMesh& Mesh = Output->PreviewMesh.Emplace();
-        if (!SharedMemory.ReadMesh(Slot, Mesh))
+        uint32 Slot = 0;
+        uint64 Sequence = 0;
+        const auto* Header = Region.GetHeader();
+        if (!Header || !Metadata || !Metadata->TryGetNumberField(TEXT("slot"), Slot)
+            || Slot >= GeometryNodesBridge::SharedSlotCount || !Metadata->TryGetNumberField(TEXT("sequence"), Sequence))
+        {
+            return false;
+        }
+        const volatile auto& Record = Header->Slots[Slot];
+        return Record.Sequence == Sequence && Read(Slot)
+            && Record.Status == GeometryNodesBridge::SlotStatusReady && Record.Sequence == Sequence;
+    };
+
+    TSharedRef<FBridgeGeometryOutput> Output = MakeShared<FBridgeGeometryOutput>();
+    // ReadInstanceBake initializes the entire output, so it must run before the mesh read.
+    if (Instances)
+    {
+        uint32 Count = 0;
+        if (!*Instances || !(*Instances)->TryGetNumberField(TEXT("instance_count"), Count))
         {
             return;
         }
-        GeometryNodesBridge::ParseCookedMeshMetadata(Message.Payload, Mesh.MaterialSlots, Mesh.Sections);
+        if (Count && (!ReadSlot(InstanceBakeSharedMemory, *Instances, [&](uint32 Slot)
+            { return InstanceBakeSharedMemory.ReadInstanceBake(Slot, *Output); })
+            || Count != static_cast<uint32>(Output->Instances.Num())))
+        {
+            return;
+        }
     }
-    else if (Message.Type != EGeometryNodesBridgeMessageType::InstanceBakeComplete
-        || !InstanceBakeSharedMemory.ReadInstanceBake(Slot, *Output))
+    if (Mesh)
     {
-        return;
+        FBridgeDecodedMesh& Decoded = Output->PreviewMesh.Emplace();
+        if (!ReadSlot(SharedMemory, *Mesh, [&](uint32 Slot) { return SharedMemory.ReadMesh(Slot, Decoded); }))
+        {
+            return;
+        }
+        GeometryNodesBridge::ParseCookedMeshMetadata(*Mesh, Decoded.MaterialSlots, Decoded.Sections);
     }
-
     if (Message.Payload->TryGetStringField(TEXT("output_name"), Output->Name) && !Output->Name.IsEmpty())
     {
         Message.GeometryOutput = Output;

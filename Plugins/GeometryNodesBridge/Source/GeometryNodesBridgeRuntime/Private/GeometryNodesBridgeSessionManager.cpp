@@ -8,6 +8,7 @@
 #include "GeometryNodesBridgeWorkerSession.h"
 #include "Dom/JsonObject.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Guid.h"
 #include "Misc/Base64.h"
 #include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
@@ -28,6 +29,8 @@
 #endif
 
 #include "SessionManager/GeometryNodesBridgeSessionManagerHelpers.inl"
+
+#include "SessionManager/GeometryNodesBridgeSessionManagerEvaluation.inl"
 
 #include "SessionManager/GeometryNodesBridgeSessionManagerComponentFlows.inl"
 

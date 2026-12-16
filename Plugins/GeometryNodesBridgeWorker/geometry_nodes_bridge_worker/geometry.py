@@ -35,7 +35,7 @@ class BridgeGeometryInput:
             str(payload.get("source_handle") or "").strip(),
             str(payload.get("target_id") or "").strip(),
             str(payload.get("component_handle") or "").strip(),
-            values, curve, bindings, proxies,
+            dict(values), curve, bindings, proxies,
         )
 
 

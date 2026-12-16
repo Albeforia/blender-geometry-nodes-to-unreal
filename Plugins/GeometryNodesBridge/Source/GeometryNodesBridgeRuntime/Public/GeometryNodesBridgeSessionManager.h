@@ -1,6 +1,9 @@
 #pragma once
 
-#include "GeometryNodesBridgeProtocol.h"
+#include "GeometryNodesBridgeEvaluation.h"
+#include "Containers/Ticker.h"
+
+class FJsonObject;
 
 struct FGeometryNodesBridgeJsonMessage;
 class FGeometryNodesBridgeWorkerSession;
@@ -17,6 +20,12 @@ public:
     void StopSession();
     bool RestartSession();
     void Shutdown();
+
+    // Game thread only. Each valid handle receives one deferred completion, including errors.
+    // Starts the shared editor session on demand. No actor, preview component or asset is created.
+    FBridgeEvaluationHandle EvaluateGeometry(const FBridgeEvaluationRequest& Request, FOnBridgeEvaluationComplete Completion);
+    // Cancels delivery. A cook already executing in Blender may still finish.
+    bool CancelEvaluation(const FBridgeEvaluationHandle& Handle);
 
     void NotifySourceChanged(UGeometryNodesBridgeComponent* Component, bool bRequestCookAfterLoad = false);
     void NotifyTargetChanged(UGeometryNodesBridgeComponent* Component);
@@ -73,6 +82,19 @@ private:
         bool bRequestInstanceBakeAfterDescribe = false;
         bool bPreserveInputValues = false;
     };
+
+    struct FPendingEvaluation
+    {
+        FBridgeEvaluationResult Result;
+        FOnBridgeEvaluationComplete Completion;
+        TSharedPtr<FJsonObject> Payload;
+        EBridgeEvaluationOutputs Outputs = EBridgeEvaluationOutputs::None;
+        double Deadline = 0.0;
+    };
+
+    bool TickEvaluations(float DeltaTime);
+    void HandleEvaluationReply(const FString& RequestId, const FGeometryNodesBridgeJsonMessage& Message);
+    void FailPendingEvaluations(const FString& Reason);
 
     void StartSessionInternal();
     void HandleSessionStateChanged(EGeometryNodesBridgeConnectionState NewState);
@@ -132,6 +154,9 @@ private:
     TMap<FString, FTargetSchemaCache> TargetSchemaCaches;
     TMap<FString, FBridgeGeometryOutput> CookedTargetCaches;
     TMap<FString, FPendingRequest> PendingRequests;
+    TArray<FPendingEvaluation> Evaluations;
+    FTSTicker::FDelegateHandle EvaluationTicker;
+    bool bShuttingDown = false;
     TSet<FString> TrackedComponentStateKeys;
     TArray<TWeakObjectPtr<UGeometryNodesBridgeComponent>> PendingCookRetryComponents;
     TArray<TWeakObjectPtr<UGeometryNodesBridgeComponent>> PendingInstanceBakeRetryComponents;

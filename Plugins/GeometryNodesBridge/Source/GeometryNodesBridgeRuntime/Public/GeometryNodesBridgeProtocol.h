@@ -478,6 +478,8 @@ enum class EGeometryNodesBridgeMessageType : uint8
     TargetDescription,
     CookTarget,
     RequestInstanceBake,
+    EvaluateGeometry,
+    GeometryEvaluated,
     ReleaseComponentState,
     CookComplete,
     InstanceBakeComplete,

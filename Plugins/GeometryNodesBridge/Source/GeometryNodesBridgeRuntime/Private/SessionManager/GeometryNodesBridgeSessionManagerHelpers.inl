@@ -480,7 +480,10 @@ namespace
         Payload->SetStringField(RequestIdFieldName, RequestId);
         Payload->SetStringField(SourceHandleFieldName, Input.SourceHandle);
         Payload->SetStringField(TargetIdFieldName, Input.TargetId);
-        Payload->SetStringField(ComponentHandleFieldName, ComponentHandle);
+        if (!ComponentHandle.IsEmpty())
+        {
+            Payload->SetStringField(ComponentHandleFieldName, ComponentHandle);
+        }
         GeometryNodesBridge::AddInputValuesToPayload(Input.Schema, Input.Values, Payload);
         if (Input.OwnerCurve.IsSet())
         {

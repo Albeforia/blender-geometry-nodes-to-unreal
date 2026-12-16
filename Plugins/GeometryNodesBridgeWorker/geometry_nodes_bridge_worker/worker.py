@@ -119,11 +119,33 @@ class BridgeWorker:
 
             bridge_object = bpy.data.objects.get(state.object_name)
             if bridge_object is not None:
-                # resolve_component_target makes a private copy of the owner data too.
-                data = bridge_object.data
-                bpy.data.objects.remove(bridge_object, do_unlink=True)
-                if data is not None and data.users == 0:
-                    bpy.data.batch_remove(ids=[data])
+                self.remove_working_target(bridge_object)
+
+    @staticmethod
+    def remove_working_target(obj):
+        data = obj.data
+        bpy.data.objects.remove(obj, do_unlink=True)
+        if data is not None and data.users == 0:
+            bpy.data.batch_remove(ids=[data])
+
+    def duplicate_target(self, source, descriptor, original, scope):
+        collection = bpy.data.collections.get(source.collection_name)
+        if collection is None:
+            raise RuntimeError(f"Loaded source collection '{source.collection_name}' is no longer available")
+
+        obj = original.copy()
+        try:
+            if original.data is not None:
+                obj.data = original.data.copy()
+            obj.name = self.make_component_object_name(source.source_handle, scope, descriptor["object_name"])
+            collection.objects.link(obj)
+            modifier = obj.modifiers.get(descriptor["modifier_name"])
+            if modifier is None or modifier.type != "NODES" or modifier.node_group is None:
+                raise RuntimeError("Failed to duplicate the Geometry Nodes target modifier")
+            return obj, modifier
+        except Exception:
+            self.remove_working_target(obj)
+            raise
 
     def unload_source(self, source_handle: str) -> None:
         source_state = self.loaded_sources.pop(source_handle, None)
@@ -471,27 +493,12 @@ class BridgeWorker:
                 if existing_modifier is not None and existing_modifier.type == "NODES" and existing_modifier.node_group is not None:
                     return existing_object, existing_modifier
 
+        if existing_state is not None:
             self.release_component_state(component_handle, source_state.source_handle)
 
-        duplicate_object = target_object.copy()
-        if getattr(target_object, "data", None) is not None:
-            duplicate_object.data = target_object.data.copy()
-        duplicate_object.name = self.make_component_object_name(
-            source_state.source_handle,
-            component_handle,
-            str(target_descriptor["object_name"]),
+        duplicate_object, duplicate_modifier = self.duplicate_target(
+            source_state, target_descriptor, target_object, component_handle
         )
-
-        source_collection = bpy.data.collections.get(source_state.collection_name)
-        if source_collection is None:
-            raise RuntimeError(f"Loaded source collection '{source_state.collection_name}' is no longer available")
-        if source_collection.objects.get(duplicate_object.name) is None:
-            source_collection.objects.link(duplicate_object)
-
-        duplicate_modifier = duplicate_object.modifiers.get(str(target_descriptor["modifier_name"]))
-        if duplicate_modifier is None or duplicate_modifier.type != "NODES" or duplicate_modifier.node_group is None:
-            raise RuntimeError("Failed to duplicate the curve-owner target modifier for component-local cooking")
-
         self.component_states[state_key] = BridgeComponentState(
             source_handle=source_state.source_handle,
             component_handle=component_handle,
@@ -1766,7 +1773,7 @@ class BridgeWorker:
         return int(slot_index)
 
     def evaluate_geometry_input(
-        self, inputs: BridgeGeometryInput, *, mesh_fallback: bool = False
+        self, inputs: BridgeGeometryInput, *, mesh_fallback: bool = False, evaluation_id: str = ""
     ) -> tuple[BridgeGeometryOutput, dict, dict]:
         if bpy is None:
             raise RuntimeError("Geometry evaluation requires Blender's bpy module")
@@ -1774,14 +1781,24 @@ class BridgeWorker:
         start = time.perf_counter()
         source, descriptor, target, modifier = self.resolve_target(inputs.source_handle, inputs.target_id)
         supports_curve = self.build_target_capabilities(target, modifier)["supports_curve_owner"]
-        if supports_curve or inputs.bindings:
+        # Standalone work never reads or registers an actor's mutable Blender copy.
+        if evaluation_id:
+            target, modifier = self.duplicate_target(source, descriptor, target, evaluation_id)
+        elif supports_curve or inputs.bindings or (inputs.component_handle and inputs.values):
             target, modifier = self.resolve_component_target(source, descriptor, target, inputs.component_handle)
-        resolve_ms = elapsed_ms(start)
+        try:
+            return self.evaluate_working_target(
+                inputs, target, modifier, descriptor, supports_curve, mesh_fallback, elapsed_ms(start)
+            )
+        finally:
+            if evaluation_id:
+                self.remove_working_target(target)
 
+    def evaluate_working_target(self, inputs, target, modifier, descriptor, supports_curve, mesh_fallback, resolve_ms):
         start = time.perf_counter()
         if inputs.bindings:
             self.apply_geometry_binding_payloads(target, inputs.bindings)
-        if supports_curve and not any(b.get("source_kind") in {"embedded_spline", "spline_component"}
+        if supports_curve and inputs.owner_curve and not any(b.get("source_kind") in {"embedded_spline", "spline_component"}
                                       for b in inputs.bindings):
             self.apply_curve_owner_payload(target, inputs.owner_curve)
         self.apply_geometry_nodes_inputs(target, modifier, inputs.values)
@@ -1812,6 +1829,15 @@ class BridgeWorker:
         request_id = str(payload.get("request_id") or "")
         inputs = BridgeGeometryInput.from_payload(payload)
         output, timings, extract_timings = self.evaluate_geometry_input(inputs, mesh_fallback=True)
+        metadata = self.publish_mesh(request_id, inputs, output, timings, extract_timings)
+        if metadata is not None:
+            self.send_for_request(
+                "CookComplete", request_id=request_id, source_handle=inputs.source_handle, target_id=inputs.target_id,
+                output_name=output.name, object_name=output.name, object_count=1,
+                timing_worker_total_ms=elapsed_ms(total_start_time), **timings, **metadata,
+            )
+
+    def publish_mesh(self, request_id, inputs, output, timings, extract_timings):
         start = time.perf_counter()
         extracted_buffers = self.build_preview_buffers(output, extract_timings)
         timings["timing_worker_extract_ms"] += elapsed_ms(start)
@@ -1840,23 +1866,13 @@ class BridgeWorker:
         if slot_index is None:
             return
 
-        total_end_time = time.perf_counter()
-        self.send_for_request(
-            "CookComplete",
-            request_id=request_id,
-            source_handle=inputs.source_handle,
-            target_id=inputs.target_id,
+        return dict(
             slot=slot_index,
             sequence=int(BridgeSharedHeader.from_buffer(self.shared_memory).slots[slot_index].sequence),
             vertex_count=int(merged_positions.shape[0]),
             index_count=int(merged_indices.shape[0]),
-            output_name=output.name,
-            object_name=output.name,
-            object_count=1,
             material_slots=material_slots,
             sections=section_descriptors,
-            timing_worker_total_ms=elapsed_ms(total_start_time, total_end_time),
-            **timings,
             timing_worker_extract_geometry_access_ms=float(extract_timings["geometry_access_ms"]),
             timing_worker_extract_build_parts_ms=float(extract_timings["build_parts_ms"]),
             timing_worker_extract_mesh_prepare_ms=float(extract_timings["mesh_prepare_ms"]),
@@ -1872,6 +1888,16 @@ class BridgeWorker:
         request_id = str(payload.get("request_id") or "")
         inputs = BridgeGeometryInput.from_payload(payload)
         output, timings, _ = self.evaluate_geometry_input(inputs)
+        metadata = self.publish_instances(request_id, inputs, output, timings)
+        if metadata is not None:
+            self.send_for_request(
+                "InstanceBakeComplete", request_id=request_id, source_handle=inputs.source_handle,
+                target_id=inputs.target_id, output_name=output.name,
+                object_name=f"{output.name} ({output.true_instance_count} GN instances)",
+                timing_worker_total_ms=elapsed_ms(total_start_time), **timings, **metadata,
+            )
+
+    def publish_instances(self, request_id, inputs, output, timings):
         start = time.perf_counter()
         instance_bake_payload = self.build_instance_bake_payload(output)
         timings["timing_worker_extract_ms"] += elapsed_ms(start)
@@ -1895,23 +1921,70 @@ class BridgeWorker:
         if slot_index is None:
             return
 
-        total_end_time = time.perf_counter()
-        self.send_for_request(
-            "InstanceBakeComplete",
-            request_id=request_id,
-            source_handle=inputs.source_handle,
-            target_id=inputs.target_id,
+        return dict(
             slot=slot_index,
             sequence=int(BridgeInstanceBakeSharedHeader.from_buffer(self.instance_memory).slots[slot_index].sequence),
             prototype_count=len(instance_bake_payload["prototypes"]),
             instance_count=len(instance_bake_payload["placements"]),
             true_instance_count=int(instance_bake_payload["true_instance_count"]),
-            output_name=output.name,
-            object_name=f"{output.name} ({output.true_instance_count} GN instances)",
-            timing_worker_total_ms=elapsed_ms(total_start_time, total_end_time),
-            **timings,
             timing_worker_serialize_ms=elapsed_ms(serialize_start_time, serialize_end_time),
             timing_worker_shared_write_ms=elapsed_ms(shared_write_start_time, shared_write_end_time),
+        )
+
+    def evaluate_geometry(self, payload: dict) -> None:
+        """One detached result, with no persistent actor state or bake side effects."""
+        request_id = str(payload.get("request_id") or "")
+        source_handle = str(payload.get("source_handle") or "").strip()
+        blend_file = str(payload.get("blend_file") or "").strip()
+        outputs = payload.get("outputs")
+        if not request_id or not source_handle:
+            raise ValueError("Evaluation requires a request ID and a source handle")
+        if not isinstance(outputs, list) or not outputs or not set(outputs) <= {"mesh", "instances"}:
+            raise ValueError("Select mesh, instances, or both for geometry evaluation")
+
+        source = self.loaded_sources.get(source_handle)
+        if source is None:
+            source = self.load_source_objects(blend_file, source_handle)
+        elif blend_file and (
+            os.path.normcase(os.path.abspath(blend_file)) != os.path.normcase(os.path.abspath(source.blend_file))
+        ):
+            raise ValueError("Source handle is already bound to another blend file")
+
+        target_id = str(payload.get("target_id") or "").strip()
+        if not target_id:
+            if len(source.targets) != 1:
+                raise ValueError(f"Specify a target ID. Available targets: {list(source.targets_by_id)}")
+            target_id = source.targets[0]["id"]
+
+        inputs = BridgeGeometryInput.from_payload({**payload, "component_handle": "", "target_id": target_id})
+        if "seed" in payload:
+            _, _, _, modifier = self.resolve_target(source_handle, target_id)
+            seeds = [item.identifier for item in modifier.node_group.interface.items_tree
+                     if item.item_type == "SOCKET" and item.in_out == "INPUT"
+                     and item.name.casefold() == "seed" and get_supported_gn_socket_type(item.socket_type) == "integer"]
+            if len(seeds) != 1:
+                raise ValueError("An evaluation seed requires one integer input named Seed")
+            inputs.values[seeds[0]] = int(payload["seed"])
+
+        output, timings, extract_timings = self.evaluate_geometry_input(
+            inputs, mesh_fallback="mesh" in outputs, evaluation_id=request_id
+        )
+        reply = {}
+        if "mesh" in outputs:
+            reply["mesh"] = self.publish_mesh(request_id, inputs, output, timings, extract_timings)
+            if reply["mesh"] is None:
+                return  # The writer already sent ResizeRequired.
+        if "instances" in outputs:
+            if output.true_instance_count:
+                reply["instances"] = self.publish_instances(request_id, inputs, output, timings)
+                if reply["instances"] is None:
+                    return
+            else:
+                reply["instances"] = {"instance_count": 0}
+
+        self.send_for_request(
+            "GeometryEvaluated", request_id=request_id, source_handle=source_handle,
+            target_id=target_id, output_name=output.name, **reply,
         )
 
     def handle_message(self, message: dict) -> bool:
@@ -1923,6 +1996,9 @@ class BridgeWorker:
             return True
         if message_type == "DescribeTarget":
             self.describe_target(message)
+            return True
+        if message_type == "EvaluateGeometry":
+            self.evaluate_geometry(message)
             return True
         if message_type == "CookTarget":
             self.cook_target(message)

@@ -67,6 +67,11 @@ void FGeometryNodesBridgeSessionManager::HandleSessionStateChanged(const EGeomet
 
     RefreshAllComponentConnectionStates();
 
+    if (NewState == EGeometryNodesBridgeConnectionState::Error || NewState == EGeometryNodesBridgeConnectionState::Disconnected)
+    {
+        FailPendingEvaluations(LastSessionMessage);
+    }
+
     if (NewState == EGeometryNodesBridgeConnectionState::Connected && bRestoreSourcesAfterReconnect)
     {
         bRestoreSourcesAfterReconnect = false;

@@ -18,6 +18,10 @@ const TCHAR* GeometryNodesBridge::LexToString(const EGeometryNodesBridgeMessageT
         return TEXT("CookTarget");
     case EGeometryNodesBridgeMessageType::RequestInstanceBake:
         return TEXT("RequestInstanceBake");
+    case EGeometryNodesBridgeMessageType::EvaluateGeometry:
+        return TEXT("EvaluateGeometry");
+    case EGeometryNodesBridgeMessageType::GeometryEvaluated:
+        return TEXT("GeometryEvaluated");
     case EGeometryNodesBridgeMessageType::ReleaseComponentState:
         return TEXT("ReleaseComponentState");
     case EGeometryNodesBridgeMessageType::CookComplete:
@@ -45,6 +49,8 @@ bool GeometryNodesBridge::TryParseMessageType(const FString& Text, EGeometryNode
         {TEXT("TargetDescription"), EGeometryNodesBridgeMessageType::TargetDescription},
         {TEXT("CookTarget"), EGeometryNodesBridgeMessageType::CookTarget},
         {TEXT("RequestInstanceBake"), EGeometryNodesBridgeMessageType::RequestInstanceBake},
+        {TEXT("EvaluateGeometry"), EGeometryNodesBridgeMessageType::EvaluateGeometry},
+        {TEXT("GeometryEvaluated"), EGeometryNodesBridgeMessageType::GeometryEvaluated},
         {TEXT("ReleaseComponentState"), EGeometryNodesBridgeMessageType::ReleaseComponentState},
         {TEXT("CookComplete"), EGeometryNodesBridgeMessageType::CookComplete},
         {TEXT("InstanceBakeComplete"), EGeometryNodesBridgeMessageType::InstanceBakeComplete},
