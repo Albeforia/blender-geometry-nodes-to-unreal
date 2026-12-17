@@ -2,7 +2,8 @@ param(
     [string]$SourcePlugin,
     [Parameter(Mandatory = $true)][string]$TargetPlugin,
     [switch]$PreserveGeneratedArtifacts,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$IncludePCG
 )
 
 $ErrorActionPreference = "Stop"
@@ -110,13 +111,15 @@ function Sync-BridgePlugin([string]$pluginName, [string]$sourcePath, [string]$ta
 
 Sync-BridgePlugin "GeometryNodesBridge" $sourceResolved $targetResolved
 
-$sourcePCG = Join-Path (Split-Path -Parent $sourceResolved) "GeometryNodesBridgePCG"
-$targetPCG = Join-Path (Split-Path -Parent $targetResolved) "GeometryNodesBridgePCG"
-if (Test-Path -LiteralPath (Join-Path $sourcePCG "GeometryNodesBridgePCG.uplugin") -PathType Leaf) {
-    Sync-BridgePlugin "GeometryNodesBridgePCG" $sourcePCG $targetPCG
-}
-else {
-    Write-Warning "GeometryNodesBridgePCG.uplugin not found in $sourcePCG. Skipping PCG sync."
+if ($IncludePCG) {
+    $sourcePCG = Join-Path (Split-Path -Parent $sourceResolved) "GeometryNodesBridgePCG"
+    $targetPCG = Join-Path (Split-Path -Parent $targetResolved) "GeometryNodesBridgePCG"
+    if (Test-Path -LiteralPath (Join-Path $sourcePCG "GeometryNodesBridgePCG.uplugin") -PathType Leaf) {
+        Sync-BridgePlugin "GeometryNodesBridgePCG" $sourcePCG $targetPCG
+    }
+    else {
+        Write-Warning "GeometryNodesBridgePCG.uplugin not found in $sourcePCG. Skipping PCG sync."
+    }
 }
 
 # Keep the separately licensed worker beside the Unreal plugin. Copy the worker without deleting extra files.
