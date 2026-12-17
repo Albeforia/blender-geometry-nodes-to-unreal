@@ -1234,9 +1234,10 @@ bool UGeometryNodesBridgeComponent::UpdateNativePreview(const TMap<FString, TArr
         TObjectPtr<UInstancedStaticMeshComponent>& ISM = NativePreviewComponents.FindOrAdd(Group.Key);
         if (!IsValid(ISM))
         {
-            // The actor owns these for Get Actor Data. Keep them out of saved and duplicated actors.
-            ISM = NewObject<UInstancedStaticMeshComponent>(GetOwner(), NAME_None,
-                RF_Transient | RF_DuplicateTransient | RF_TextExportTransient);
+            // Like the procedural preview, save this with its Bridge actor. The actor
+            // itself is excluded from client and server packages.
+            ISM = NewObject<UInstancedStaticMeshComponent>(GetOwner(), NAME_None, RF_Transactional);
+            GetOwner()->AddInstanceComponent(ISM);
             ISM->SetupAttachment(this);
             ISM->SetMobility(EComponentMobility::Movable);
             ISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -1268,6 +1269,7 @@ void UGeometryNodesBridgeComponent::ApplyCookedPreview(const FBridgeGeometryOutp
         return;
     }
 
+    const bool bUpdateNativeInstances = !NativePreviewComponents.IsEmpty() || !Output.NativePreview.IsEmpty();
     if (!UpdateNativePreview(Output.NativePreview))
     {
         ClearCookedPreview();
@@ -1380,6 +1382,10 @@ void UGeometryNodesBridgeComponent::ApplyCookedPreview(const FBridgeGeometryOutp
     ApplyPreviewMaterials();
     SetShowingBakedOutput(false);
 
+    if (bUpdateNativeInstances && !GetOwner()->bIsEditorPreviewActor && !GetOwner()->HasAnyFlags(RF_Transient))
+    {
+        GetOwner()->MarkPackageDirty();
+    }
     SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Cooked,
         FString::Printf(TEXT("Preview updated. %d procedural triangles, %d native instances."),
             LastCookedMesh.Triangles.Num() / 3, NativeCount));

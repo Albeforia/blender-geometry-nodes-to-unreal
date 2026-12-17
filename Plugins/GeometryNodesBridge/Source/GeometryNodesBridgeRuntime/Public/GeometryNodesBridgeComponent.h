@@ -255,7 +255,8 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UProceduralMeshComponent> PreviewMeshComponent;
 
-    UPROPERTY(Transient, DuplicateTransient)
+    // Actor instance components store their mesh and transforms in the editor level.
+    UPROPERTY()
     TMap<FString, TObjectPtr<UInstancedStaticMeshComponent>> NativePreviewComponents;
 
     UPROPERTY(Transient)
