@@ -290,26 +290,16 @@ void FGeometryNodesBridgeSessionManager::HandleSessionMessageReceived(const FGeo
         FBridgeWorkerTimingBreakdown WorkerTimings;
         ParseWorkerTimingBreakdown(Message.Payload, WorkerTimings);
 
-        double SlotNumber = 0.0;
-        if (!Message.Payload.IsValid() || !Message.Payload->TryGetNumberField(TEXT("slot"), SlotNumber))
+        if (!Message.GeometryOutput || !Message.GeometryOutput->HasPreview())
         {
-            if (IsValid(PrimaryRecipient))
+            for (UGeometryNodesBridgeComponent* Recipient : RecipientComponents)
             {
-                PrimaryRecipient->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("CookComplete was missing a shared-memory slot."));
+                Recipient->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error,
+                    TEXT("Failed to read the preview. Check that the plugin and Blender worker versions match."));
             }
             return;
         }
 
-        if (!Message.GeometryOutput || !Message.GeometryOutput->PreviewMesh.IsSet())
-        {
-            if (IsValid(PrimaryRecipient))
-            {
-                PrimaryRecipient->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to read the named mesh output. Check that the plugin and Blender worker versions match."));
-            }
-            return;
-        }
-
-        const FBridgeDecodedMesh& DecodedMesh = Message.GeometryOutput->PreviewMesh.GetValue();
         const double ReadDecodeMs = Message.ReadDecodeMs;
         if (!PendingRequest.CookCacheKey.IsEmpty())
         {
@@ -331,11 +321,7 @@ void FGeometryNodesBridgeSessionManager::HandleSessionMessageReceived(const FGeo
         const double PreviewApplyStartSeconds = FPlatformTime::Seconds();
         for (UGeometryNodesBridgeComponent* RecipientComponent : RecipientComponents)
         {
-            FBridgeDecodedMesh MeshForRecipient = DecodedMesh;
-            RecipientComponent->ApplyDecodedMesh(MoveTemp(MeshForRecipient));
-            RecipientComponent->SetBridgeStatus(
-                EGeometryNodesBridgeComponentStatus::Cooked,
-                FString::Printf(TEXT("Applied bridge mesh from slot %u"), static_cast<uint32>(SlotNumber)));
+            RecipientComponent->ApplyCookedPreview(*Message.GeometryOutput);
         }
         const double PreviewApplyMs = (FPlatformTime::Seconds() - PreviewApplyStartSeconds) * 1000.0;
         const double ApplyFinishedSeconds = FPlatformTime::Seconds();

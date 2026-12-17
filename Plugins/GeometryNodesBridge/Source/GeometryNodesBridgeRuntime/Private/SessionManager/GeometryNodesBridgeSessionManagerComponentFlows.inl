@@ -294,7 +294,7 @@ bool FGeometryNodesBridgeSessionManager::ReimportSource(const UGeometryNodesBrid
     {
         if (Component->GetSourceHandle() == SourceHandle)
         {
-            Component->bHasValidCookedMesh = false;
+            Component->ClearCookedPreview();
         }
     });
 
@@ -361,10 +361,7 @@ void FGeometryNodesBridgeSessionManager::NotifyTargetChanged(UGeometryNodesBridg
     Component->ApplyCurveOwnerDescription(FBridgeTargetCapabilities());
     Component->RebuildInputValues(false);
     Component->UpdateTargetDisplayLabel();
-    if (Component->PreviewMeshComponent != nullptr)
-    {
-        Component->PreviewMeshComponent->ClearAllMeshSections();
-    }
+    Component->ClearCookedPreview();
 
     if (Component->TargetId.IsEmpty())
     {
@@ -394,8 +391,6 @@ void FGeometryNodesBridgeSessionManager::RefreshComponentSchema(UGeometryNodesBr
         SetEditorOnlyUnsupported(Component);
         return;
     }
-
-    Component->EnsurePreviewMeshComponent();
 
     if (Component->Source == nullptr || GetComponentBlendFilePath(Component).IsEmpty())
     {
@@ -432,8 +427,6 @@ void FGeometryNodesBridgeSessionManager::RequestCook(UGeometryNodesBridgeCompone
         SetEditorOnlyUnsupported(Component);
         return;
     }
-
-    Component->EnsurePreviewMeshComponent();
 
     if (Component->Source == nullptr || GetComponentBlendFilePath(Component).IsEmpty())
     {

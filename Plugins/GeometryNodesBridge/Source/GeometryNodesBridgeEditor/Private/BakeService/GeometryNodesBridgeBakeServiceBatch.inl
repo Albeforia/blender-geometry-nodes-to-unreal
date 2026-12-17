@@ -1,7 +1,8 @@
 struct FGeometryNodesBridgeBakeService::FBatch : TSharedFromThis<FBatch>
 {
     TWeakObjectPtr<UWorld> World;
-    TArray<TWeakObjectPtr<AGeometryNodesBridgeActor>> Actors;
+    TArray<TWeakObjectPtr<UGeometryNodesBridgeComponent>> Components;
+    bool bSelectedOnly = false;
     TWeakPtr<SNotificationItem> Progress;
     FBridgeEvaluationHandle Pending;
     FString InputKey;
@@ -65,11 +66,11 @@ struct FGeometryNodesBridgeBakeService::FBatch : TSharedFromThis<FBatch>
                 {
                     MeshFolders.Add(Folder);
                 }
-                Actors.Add(Bridge);
+                Components.Add(Component);
             }
         }
 
-        if (Actors.IsEmpty())
+        if (Components.IsEmpty())
         {
             Finish(TEXT("No Bridge actors in the loaded levels."), true);
             return;
@@ -89,29 +90,44 @@ struct FGeometryNodesBridgeBakeService::FBatch : TSharedFromThis<FBatch>
 
     void Next()
     {
-        while (Index < Actors.Num())
+        while (Index < Components.Num())
         {
             if (!IsCurrentWorld())
             {
+                if (bSelectedOnly)
+                {
+                    while (Index < Components.Num())
+                    {
+                        ++Index;
+                        Fail(TEXT("Editor world changed. Bake again."));
+                    }
+                    ActiveBatch.Reset();
+                    return;
+                }
                 Finish(TEXT("Bake All stopped because the editor world changed."), false);
                 return;
             }
 
-            AGeometryNodesBridgeActor* Actor = Actors[Index++].Get();
+            UGeometryNodesBridgeComponent* Component = Components[Index++].Get();
+            AActor* Actor = Component ? Component->GetOwner() : nullptr;
             ActorPath = GetPathNameSafe(Actor);
-            if (!Actor || Actor->GetWorld() != World.Get() || FLevelUtils::IsLevelLocked(Actor))
+            if (!IsValid(Actor) || Actor->GetWorld() != World.Get() || FLevelUtils::IsLevelLocked(Actor))
             {
                 Fail(TEXT("Actor unavailable or level locked."));
                 continue;
             }
             if (TSharedPtr<SNotificationItem> Item = Progress.Pin())
             {
-                Item->SetText(FText::FromString(FString::Printf(TEXT("Baking %d of %d   %s"), Index, Actors.Num(), *Actor->GetActorLabel())));
+                Item->SetText(FText::FromString(FString::Printf(TEXT("Baking %d of %d   %s"), Index, Components.Num(), *Actor->GetActorLabel())));
                 Item->SetCompletionState(SNotificationItem::CS_Pending);
             }
 
-            UGeometryNodesBridgeComponent* Component = Actor->GetBridgeComponent();
-            if (!IsValid(Component) || Component->TargetId.IsEmpty() || Component->SchemaTargetId != Component->TargetId)
+            if (bSelectedOnly && Component->BakeOutputMode != EGeometryNodesBridgeBakeOutputMode::StaticMesh)
+            {
+                Fail(TEXT("Bake mode changed while queued. Bake again."));
+                continue;
+            }
+            if (Component->TargetId.IsEmpty() || Component->SchemaTargetId != Component->TargetId)
             {
                 Fail(TEXT("Choose a target and refresh its input schema before baking."));
                 continue;
@@ -138,16 +154,21 @@ struct FGeometryNodesBridgeBakeService::FBatch : TSharedFromThis<FBatch>
             Fail(TEXT("Could not queue Blender evaluation."));
         }
 
+        if (bSelectedOnly)
+        {
+            ActiveBatch.Reset();
+            return;
+        }
         const FString Summary = FString::Printf(TEXT("Bake All finished. %d baked, %d failed. %s"),
-            Actors.Num() - Failed, Failed, Failed ? TEXT("See Output Log.") : TEXT("Save All before packaging."));
+            Components.Num() - Failed, Failed, Failed ? TEXT("See Output Log.") : TEXT("Save All before packaging."));
         Finish(Summary, Failed == 0);
     }
 
     void OnEvaluated(const FBridgeEvaluationResult& Result)
     {
         Pending = {};
-        AGeometryNodesBridgeActor* Actor = Actors[Index - 1].Get();
-        UGeometryNodesBridgeComponent* Component = Actor ? Actor->GetBridgeComponent() : nullptr;
+        UGeometryNodesBridgeComponent* Component = Components[Index - 1].Get();
+        AActor* Actor = Component ? Component->GetOwner() : nullptr;
         FBridgeGeometryInput Current;
         FString CurrentKey;
         FString Error;
@@ -155,7 +176,7 @@ struct FGeometryNodesBridgeBakeService::FBatch : TSharedFromThis<FBatch>
         {
             Fail(Result.Error);
         }
-        else if (!IsCurrentWorld() || !IsValid(Component) || Actor->GetWorld() != World.Get()
+        else if (!IsCurrentWorld() || !IsValid(Actor) || Actor->GetWorld() != World.Get()
             || FLevelUtils::IsLevelLocked(Actor) || Component->BakeOutputMode != Mode
             || !FGeometryNodesBridgeSessionManager::BuildGeometryInput(*Component, Current, CurrentKey, Error, false)
             || CurrentKey != InputKey)
@@ -172,7 +193,14 @@ struct FGeometryNodesBridgeBakeService::FBatch : TSharedFromThis<FBatch>
     void Fail(const FString& Reason)
     {
         ++Failed;
-        UE_LOG(LogGeometryNodesBridgeBake, Error, TEXT("Bake All failed for '%s'. %s"), *ActorPath, *Reason);
+        if (bSelectedOnly)
+        {
+            if (UGeometryNodesBridgeComponent* Component = Components[Index - 1].Get())
+            {
+                Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, Reason);
+            }
+        }
+        UE_LOG(LogGeometryNodesBridgeBake, Error, TEXT("Bake failed for '%s'. %s"), *ActorPath, *Reason);
     }
 
     void Finish(const FString& Message, bool bSuccess)
@@ -194,6 +222,46 @@ struct FGeometryNodesBridgeBakeService::FBatch : TSharedFromThis<FBatch>
 };
 
 TSharedPtr<FGeometryNodesBridgeBakeService::FBatch> FGeometryNodesBridgeBakeService::ActiveBatch;
+
+bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponent* Component)
+{
+    if (!IsValid(Component) || Component->BakeOutputMode != EGeometryNodesBridgeBakeOutputMode::StaticMesh
+        || Component->NativePreviewComponents.IsEmpty())
+    {
+        return BakeOutput(Component, nullptr);
+    }
+
+    // The procedural preview omits native triangles. Use the same fresh, flattened
+    // evaluation and stale-input checks as Bake All, including for multi-selection.
+    if (!ActiveBatch && CanBakeAll())
+    {
+        ActiveBatch = MakeShared<FBatch>();
+        ActiveBatch->World = GEditor->GetEditorWorldContext().World();
+        ActiveBatch->bSelectedOnly = true;
+    }
+    if (!ActiveBatch || !ActiveBatch->bSelectedOnly || !ActiveBatch->IsCurrentWorld())
+    {
+        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error,
+            TEXT("Cannot evaluate a static mesh bake during Bake All or outside the editor world."));
+        return false;
+    }
+
+    const TSharedRef<FBatch> Batch = ActiveBatch.ToSharedRef();
+    for (int32 Queued = FMath::Max(0, Batch->Index - 1); Queued < Batch->Components.Num(); ++Queued)
+    {
+        if (Batch->Components[Queued] == Component)
+        {
+            return true;
+        }
+    }
+    Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::CookQueued, TEXT("Evaluating full geometry for static mesh bake."));
+    Batch->Components.Add(Component);
+    if (!Batch->Pending.IsValid())
+    {
+        Batch->Next();
+    }
+    return Batch->Pending.IsValid();
+}
 
 bool FGeometryNodesBridgeBakeService::CanBakeAll()
 {

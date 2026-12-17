@@ -1,5 +1,6 @@
 #include "GeometryNodesBridgeComponent.h"
 
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
 
@@ -30,31 +31,51 @@ void UGeometryNodesBridgeComponent::SyncMaterialOverridesFromCookedSlots()
         UpdatedOverrides.Add(MoveTemp(OverrideEntry));
     }
 
+    // Keep existing bake assignments when a mixed preview no longer lists
+    // the native slots. ISMs use the static mesh's own materials.
+    for (const FGeometryNodesBridgeMaterialOverride& Entry : MaterialOverrides)
+    {
+        FString AssetId, SlotIndex;
+        if (Entry.Material && Entry.SlotId.StartsWith(TEXT("UE_"))
+            && Entry.SlotId.Mid(3).Split(TEXT("_"), &AssetId, &SlotIndex)
+            && NativePreviewComponents.Contains(AssetId)
+            && !UpdatedOverrides.ContainsByPredicate([&Entry](const auto& Item) { return Item.SlotId == Entry.SlotId; }))
+        {
+            UpdatedOverrides.Add(Entry);
+        }
+    }
+
     MaterialOverrides = MoveTemp(UpdatedOverrides);
 }
 
 void UGeometryNodesBridgeComponent::SetShowingBakedOutput(const bool bInShowingBakedOutput)
 {
-    // Only the procedural preview belongs to the bridge. Designers control the baked actor.
+    // Only the preview components belong to the bridge. Designers control the baked actor.
     bShowingBakedOutput = bInShowingBakedOutput;
     UpdatePreviewVisibility();
 }
 
 void UGeometryNodesBridgeComponent::UpdatePreviewVisibility()
 {
-    if (PreviewMeshComponent == nullptr)
+    const bool bHide = bHidePreviewAfterBake && bShowingBakedOutput && BakedActor.IsValid();
+    const auto UpdateVisibility = [bHide](USceneComponent* Preview)
     {
-        return;
+        if (IsValid(Preview))
+        {
+            Preview->SetVisibility(!bHide);
+            Preview->SetHiddenInGame(bHide);
+        }
+    };
+    UpdateVisibility(PreviewMeshComponent);
+    for (const auto& Pair : NativePreviewComponents)
+    {
+        UpdateVisibility(Pair.Value);
     }
-
-    const bool bShouldHidePreview = bHidePreviewAfterBake && bShowingBakedOutput && BakedActor.IsValid();
-    PreviewMeshComponent->SetVisibility(!bShouldHidePreview);
-    PreviewMeshComponent->SetHiddenInGame(bShouldHidePreview);
 }
 
 void UGeometryNodesBridgeComponent::ApplyPreviewMaterials()
 {
-    if (PreviewMeshComponent == nullptr)
+    if (!IsValid(PreviewMeshComponent))
     {
         return;
     }
@@ -101,7 +122,7 @@ UMaterialInterface* UGeometryNodesBridgeComponent::FindOverrideMaterialBySlotId(
 
 bool UGeometryNodesBridgeComponent::HasCookedMesh() const
 {
-    return bHasValidCookedMesh && LastCookedMesh.Positions.Num() > 0 && LastCookedMesh.Triangles.Num() > 0;
+    return bHasValidCookedMesh;
 }
 
 bool UGeometryNodesBridgeComponent::HasBakedOutput() const

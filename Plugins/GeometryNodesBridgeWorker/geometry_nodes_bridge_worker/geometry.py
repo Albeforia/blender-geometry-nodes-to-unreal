@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from typing import NamedTuple
 
@@ -53,7 +53,7 @@ class BridgeMeshPrototype:
     asset_id: str = ""
 
     def __post_init__(self):
-        # Native references keep proxy buffers for the flattened preview and shear fallback.
+        # Native references keep proxy buffers for flattened bakes and shear fallback.
         if self.buffers is None and not self.asset_id:
             raise ValueError("A prototype requires mesh buffers or an Unreal asset ID")
 
@@ -106,6 +106,19 @@ class BridgeGeometryOutput:
     @property
     def true_instance_count(self) -> int:
         return sum(instance.transform is not None for instance in self.instances)
+
+    def split_preview(self) -> tuple[BridgeGeometryOutput, BridgeGeometryOutput]:
+        """Partition placements only. Full evaluations and both bake paths keep the original output."""
+        procedural, native = [], []
+        for instance in self.instances:
+            index, local = instance
+            # A rotated child under non-uniform scale may have shear, which FTransform cannot store.
+            if (local is not None and self.meshes[index].asset_id
+                    and (self.world @ local).to_3x3().is_orthogonal_axis_vectors):
+                native.append(instance)
+            else:
+                procedural.append(instance)
+        return replace(self, instances=procedural), replace(self, instances=native)
 
 
 class GeometryTraversal:

@@ -1,8 +1,3 @@
-bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponent* Component)
-{
-    return BakeOutput(Component, nullptr);
-}
-
 bool FGeometryNodesBridgeBakeService::BakeOutput(
     UGeometryNodesBridgeComponent* Component, const FBridgeGeometryOutput* Evaluation)
 {
@@ -29,7 +24,8 @@ bool FGeometryNodesBridgeBakeService::BakeOutput(
 
     if (Component->BakeOutputMode == EGeometryNodesBridgeBakeOutputMode::StaticMesh)
     {
-        if (Evaluation ? !Evaluation->PreviewMesh.IsSet() : !Component->HasCookedMesh())
+        if (Evaluation ? !Evaluation->PreviewMesh.IsSet()
+            : (!Component->HasCookedMesh() || !Component->NativePreviewComponents.IsEmpty()))
         {
             Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("No mesh is available to bake."));
             return false;

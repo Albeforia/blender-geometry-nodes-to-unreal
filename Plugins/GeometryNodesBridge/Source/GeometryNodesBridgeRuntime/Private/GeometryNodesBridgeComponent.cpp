@@ -13,6 +13,7 @@
 #include "Engine/EngineTypes.h"
 #include "GameFramework/Actor.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/Paths.h"
@@ -329,6 +330,13 @@ void UGeometryNodesBridgeComponent::OnRegister()
 {
     Super::OnRegister();
 
+    // An actor can already own the saved procedural preview after reload. Recover
+    // its transient pointer so a native-only cook also clears old mesh sections.
+    if (!IsValid(PreviewMeshComponent) && GetOwner())
+    {
+        PreviewMeshComponent = FindObject<UProceduralMeshComponent>(GetOwner(), TEXT("GeometryNodesBridgePreviewMesh"));
+    }
+
     RefreshComponentHandle();
     BindSplineComponentDelegates();
 
@@ -621,7 +629,7 @@ void UGeometryNodesBridgeComponent::PostEditChangeProperty(FPropertyChangedEvent
     {
         NormalizeGeometryBindings();
         // A failed or pending recook must not bake the previous asset selection.
-        bHasValidCookedMesh = false;
+        ClearCookedPreview();
         SetShowingBakedOutput(false);
         FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().ReleaseComponentState(this);
         ApplyCurveOwnerDescription(TargetCapabilities);
@@ -648,7 +656,7 @@ void UGeometryNodesBridgeComponent::PostEditChangeProperty(FPropertyChangedEvent
 
 void UGeometryNodesBridgeComponent::EnsurePreviewMeshComponent()
 {
-    if (PreviewMeshComponent != nullptr)
+    if (IsValid(PreviewMeshComponent))
     {
         return;
     }
@@ -1184,20 +1192,110 @@ FString UGeometryNodesBridgeComponent::BuildObservedGeometryDebugSummary() const
         *FString::Join(WatchedEntries, TEXT("; ")));
 }
 
-void UGeometryNodesBridgeComponent::ApplyDecodedMesh(FBridgeDecodedMesh&& DecodedMesh)
+void UGeometryNodesBridgeComponent::ClearCookedPreview()
 {
-    EnsurePreviewMeshComponent();
-    if (PreviewMeshComponent == nullptr)
+    if (IsValid(PreviewMeshComponent))
     {
-        SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to create the preview mesh component."));
+        PreviewMeshComponent->ClearAllMeshSections();
+    }
+    UpdateNativePreview({});
+    LastCookedMaterialSlots.Reset();
+    LastCookedMesh.Reset();
+    bHasValidCookedMesh = false;
+}
+
+bool UGeometryNodesBridgeComponent::UpdateNativePreview(const TMap<FString, TArray<FTransform>>& Placements)
+{
+    TMap<FString, UStaticMesh*> Assets;
+    for (const auto& Group : Placements)
+    {
+        UStaticMesh* Mesh = FindBoundStaticMesh(Group.Key);
+        if (!IsValid(Mesh))
+        {
+            return false;
+        }
+        Assets.Add(Group.Key, Mesh);
+    }
+
+    for (auto It = NativePreviewComponents.CreateIterator(); It; ++It)
+    {
+        if (!Placements.Contains(It.Key()))
+        {
+            if (IsValid(It.Value()))
+            {
+                It.Value()->DestroyComponent();
+            }
+            It.RemoveCurrent();
+        }
+    }
+
+    for (const auto& Group : Placements)
+    {
+        TObjectPtr<UInstancedStaticMeshComponent>& ISM = NativePreviewComponents.FindOrAdd(Group.Key);
+        if (!IsValid(ISM))
+        {
+            // The actor owns these for Get Actor Data. Keep them out of saved and duplicated actors.
+            ISM = NewObject<UInstancedStaticMeshComponent>(GetOwner(), NAME_None,
+                RF_Transient | RF_DuplicateTransient | RF_TextExportTransient);
+            ISM->SetupAttachment(this);
+            ISM->SetMobility(EComponentMobility::Movable);
+            ISM->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            ISM->SetGenerateOverlapEvents(false);
+            ISM->SetCanEverAffectNavigation(false);
+        }
+        ISM->ClearInstances();
+        ISM->SetStaticMesh(Assets.FindChecked(Group.Key));
+        ISM->AddInstances(Group.Value, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/false, /*bUpdateNavigation=*/false);
+        if (!ISM->IsRegistered())
+        {
+            ISM->RegisterComponent();
+        }
+    }
+    return true;
+}
+
+void UGeometryNodesBridgeComponent::ApplyCookedPreview(const FBridgeGeometryOutput& Output)
+{
+    const bool bHasTriangles = Output.PreviewMesh.IsSet() && !Output.PreviewMesh->Triangles.IsEmpty();
+    if (bHasTriangles)
+    {
+        EnsurePreviewMeshComponent();
+    }
+    if (!IsValid(GetOwner()) || (bHasTriangles && !IsValid(PreviewMeshComponent)))
+    {
+        bPendingBakeAfterCook = false;
+        SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Failed to create the preview components."));
         return;
     }
 
-    LastCookedMesh = MoveTemp(DecodedMesh);
-    bHasValidCookedMesh = LastCookedMesh.Positions.Num() > 0 && LastCookedMesh.Triangles.Num() > 0;
+    if (!UpdateNativePreview(Output.NativePreview))
+    {
+        ClearCookedPreview();
+        bPendingBakeAfterCook = false;
+        SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Preview mesh binding changed. Cook again."));
+        return;
+    }
+    int32 NativeCount = 0;
+    for (const auto& Group : Output.NativePreview)
+    {
+        NativeCount += Group.Value.Num();
+    }
+    if (IsValid(PreviewMeshComponent))
+    {
+        PreviewMeshComponent->ClearAllMeshSections();
+    }
+    if (bHasTriangles)
+    {
+        LastCookedMesh = Output.PreviewMesh.GetValue();
+    }
+    else
+    {
+        LastCookedMesh.Reset();
+    }
+    bHasValidCookedMesh = bHasTriangles || NativeCount > 0;
     LastCookedMaterialSlots = LastCookedMesh.MaterialSlots;
 
-    if (LastCookedMesh.Sections.IsEmpty() && bHasValidCookedMesh)
+    if (LastCookedMesh.Sections.IsEmpty() && bHasTriangles)
     {
         FBridgeMaterialSlotDescriptor DefaultSlot;
         DefaultSlot.SlotId = TEXT("Default");
@@ -1219,9 +1317,10 @@ void UGeometryNodesBridgeComponent::ApplyDecodedMesh(FBridgeDecodedMesh&& Decode
         LastCookedMesh.Sections = { DefaultSection };
     }
 
-    SyncMaterialOverridesFromCookedSlots();
-
-    PreviewMeshComponent->ClearAllMeshSections();
+    if (bHasTriangles)
+    {
+        SyncMaterialOverridesFromCookedSlots();
+    }
 
     TArray<FColor> VertexColors;
     TArray<FProcMeshTangent> Tangents;
@@ -1281,9 +1380,20 @@ void UGeometryNodesBridgeComponent::ApplyDecodedMesh(FBridgeDecodedMesh&& Decode
     ApplyPreviewMaterials();
     SetShowingBakedOutput(false);
 
+    SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Cooked,
+        FString::Printf(TEXT("Preview updated. %d procedural triangles, %d native instances."),
+            LastCookedMesh.Triangles.Num() / 3, NativeCount));
     if (bPendingBakeAfterCook)
     {
-        BakeToStaticMesh();
+        bPendingBakeAfterCook = false;
+        if (bHasValidCookedMesh)
+        {
+            BakeToStaticMesh();
+        }
+        else
+        {
+            SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("The output is empty. Nothing to bake."));
+        }
     }
 }
 
@@ -1637,10 +1747,7 @@ void UGeometryNodesBridgeComponent::ResetBridgeData(const bool bClearTargetSelec
     ResetObservedGeometryTracking();
     RemoveOwnedBridgeSplineComponent();
 
-    if (PreviewMeshComponent != nullptr)
-    {
-        PreviewMeshComponent->ClearAllMeshSections();
-    }
+    ClearCookedPreview();
 
     AvailableTargets.Reset();
     SchemaTargetId.Reset();
@@ -1649,9 +1756,6 @@ void UGeometryNodesBridgeComponent::ResetBridgeData(const bool bClearTargetSelec
     GeometryBindings.Reset();
     TargetCapabilities = FBridgeTargetCapabilities();
     TargetDisplayLabel.Reset();
-    LastCookedMaterialSlots.Reset();
-    LastCookedMesh.Reset();
-    bHasValidCookedMesh = false;
     bPendingBakeAfterCook = false;
     bPendingInstancedBake = false;
     bShowingBakedOutput = false;

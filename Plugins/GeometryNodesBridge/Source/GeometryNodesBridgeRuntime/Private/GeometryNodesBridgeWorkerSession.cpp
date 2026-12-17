@@ -399,7 +399,15 @@ void FGeometryNodesBridgeWorkerSession::SnapshotReply(FGeometryNodesBridgeJsonMe
     }
     else if (Message.Type == EGeometryNodesBridgeMessageType::CookComplete)
     {
-        Mesh = &Message.Payload;
+        if (Message.Payload->HasField(TEXT("native_preview"))
+            && !Message.Payload->TryGetObjectField(TEXT("native_preview"), Instances))
+        {
+            return;
+        }
+        if (Message.Payload->HasField(TEXT("slot")))
+        {
+            Mesh = &Message.Payload;
+        }
     }
     else if (Message.Type == EGeometryNodesBridgeMessageType::InstanceBakeComplete)
     {
@@ -440,6 +448,27 @@ void FGeometryNodesBridgeWorkerSession::SnapshotReply(FGeometryNodesBridgeJsonMe
             || Count != static_cast<uint32>(Output->Instances.Num())))
         {
             return;
+        }
+        if (Message.Type == EGeometryNodesBridgeMessageType::CookComplete)
+        {
+            // ReadInstanceBake validates the prototype indices and asset IDs. Keep the
+            // preview subset separate so a later instanced bake still requests all geometry.
+            for (const FBridgeInstance& Placement : Output->Instances)
+            {
+                const FBridgeMeshPrototype& Prototype = Output->Meshes[Placement.PrototypeIndex];
+                if (Placement.bIsDirectGeometry || Prototype.Type != EBridgePrototypeType::UnrealAssetReference)
+                {
+                    return;
+                }
+                Output->NativePreview.FindOrAdd(Prototype.AssetId).Add(Placement.Transform);
+            }
+            Output->Meshes.Empty();
+            Output->Instances.Empty();
+            Output->TrueInstanceCount = 0;
+            if (!Count && !Mesh)
+            {
+                Output->PreviewMesh.Emplace(); // Explicit empty result replaces the last preview.
+            }
         }
     }
     if (Mesh)

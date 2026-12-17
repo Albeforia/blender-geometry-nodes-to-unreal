@@ -17,6 +17,7 @@ class AStaticMeshActor;
 class UMaterialInterface;
 class UGeometryNodesBridgeSource;
 class UProceduralMeshComponent;
+class UInstancedStaticMeshComponent;
 class UGeometryNodesBridgeMoveProbeComponent;
 class USplineComponent;
 class UStaticMeshComponent;
@@ -76,6 +77,7 @@ public:
     UStaticMesh* FindBoundStaticMesh(const FString& AssetId) const;
     UMaterialInterface* ResolveSlotMaterial(const FString& SlotId) const;
 
+    // Procedural part only. Native preview placements live on the actor as ISMs.
     const FBridgeDecodedMesh& GetLastCookedMesh() const { return LastCookedMesh; }
     const FString& GetComponentHandle() const { return ComponentHandle; }
 
@@ -184,7 +186,9 @@ protected:
 
 private:
     void EnsurePreviewMeshComponent();
-    void ApplyDecodedMesh(FBridgeDecodedMesh&& DecodedMesh);
+    void ApplyCookedPreview(const FBridgeGeometryOutput& Output);
+    void ClearCookedPreview();
+    bool UpdateNativePreview(const TMap<FString, TArray<FTransform>>& Placements);
     void RefreshComponentHandle();
     void BindSplineComponentDelegates();
     void UnbindSplineComponentDelegates();
@@ -250,6 +254,9 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UProceduralMeshComponent> PreviewMeshComponent;
+
+    UPROPERTY(Transient, DuplicateTransient)
+    TMap<FString, TObjectPtr<UInstancedStaticMeshComponent>> NativePreviewComponents;
 
     UPROPERTY(Transient)
     TMap<FName, TObjectPtr<UUserDefinedEnum>> RuntimeInputEnums;

@@ -436,12 +436,19 @@ struct FBridgeGeometryOutput
     FString Name;
     // Preview and hierarchy are delivered independently for the same input.
     TOptional<FBridgeDecodedMesh> PreviewMesh;
+    // Actor previews contain only native placements here. Never use this subset as a bake hierarchy.
+    TMap<FString, TArray<FTransform>> NativePreview;
     TArray<FBridgeMeshPrototype> Meshes;
     TArray<FBridgeInstance> Instances;
     TArray<FBridgeCurve> Curves;
     TArray<FBridgePointCloud> PointClouds;
     TArray<FBridgeAttribute> Attributes;
     int32 TrueInstanceCount = 0;
+
+    bool HasPreview() const
+    {
+        return PreviewMesh.IsSet() || !NativePreview.IsEmpty();
+    }
 
     bool HasInstances() const
     {
@@ -456,19 +463,22 @@ struct FBridgeGeometryOutput
             Name = Reply.Name;
         }
         PreviewMesh = Reply.PreviewMesh;
+        NativePreview = Reply.NativePreview;
     }
 
     void UpdateGeometry(const FBridgeGeometryOutput& Reply)
     {
-        TOptional<FBridgeDecodedMesh> PreviousPreview;
-        if (Name == Reply.Name)
+        if (Name == Reply.Name && !Reply.HasPreview())
         {
-            PreviousPreview = MoveTemp(PreviewMesh);
+            auto PreviousMesh = MoveTemp(PreviewMesh);
+            auto PreviousNative = MoveTemp(NativePreview);
+            *this = Reply;
+            PreviewMesh = MoveTemp(PreviousMesh);
+            NativePreview = MoveTemp(PreviousNative);
         }
-        *this = Reply;
-        if (!PreviewMesh.IsSet())
+        else
         {
-            PreviewMesh = MoveTemp(PreviousPreview);
+            *this = Reply;
         }
     }
 };

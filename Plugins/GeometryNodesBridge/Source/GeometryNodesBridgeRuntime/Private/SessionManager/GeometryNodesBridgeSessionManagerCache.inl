@@ -148,16 +148,14 @@ bool FGeometryNodesBridgeSessionManager::TryApplyCachedCook(
     const FString& CookCacheKey)
 {
     const FBridgeGeometryOutput* CachedCook = CookedTargetCaches.Find(CookCacheKey);
-    if (!CachedCook || !CachedCook->PreviewMesh.IsSet() || Component->ShouldBypassCookCacheForAutomation())
+    if (!CachedCook || !CachedCook->HasPreview() || Component->ShouldBypassCookCacheForAutomation())
     {
         return false;
     }
 
     const double PreviewApplyStartSeconds = FPlatformTime::Seconds();
-    FBridgeDecodedMesh CachedDecodedMesh = CachedCook->PreviewMesh.GetValue();
-    Component->ApplyDecodedMesh(MoveTemp(CachedDecodedMesh));
+    Component->ApplyCookedPreview(*CachedCook);
     const double PreviewApplyMs = (FPlatformTime::Seconds() - PreviewApplyStartSeconds) * 1000.0;
-    Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Cooked, TEXT("Applied cached bridge mesh."));
 
     if (ShouldLogCookTimings())
     {
@@ -249,10 +247,7 @@ void FGeometryNodesBridgeSessionManager::ApplySourceCacheToComponents(
             Component->GeometryBindings.Reset();
             Component->ApplyCurveOwnerDescription(FBridgeTargetCapabilities());
             Component->RebuildInputValues(false);
-            if (Component->PreviewMeshComponent != nullptr)
-            {
-                Component->PreviewMeshComponent->ClearAllMeshSections();
-            }
+            Component->ClearCookedPreview();
         }
 
         if (SourceCache->Targets.IsEmpty())
@@ -263,10 +258,7 @@ void FGeometryNodesBridgeSessionManager::ApplySourceCacheToComponents(
             Component->GeometryBindings.Reset();
             Component->ApplyCurveOwnerDescription(FBridgeTargetCapabilities());
             Component->RebuildInputValues(false);
-            if (Component->PreviewMeshComponent != nullptr)
-            {
-                Component->PreviewMeshComponent->ClearAllMeshSections();
-            }
+            Component->ClearCookedPreview();
             Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::SourceNotLoaded, TEXT("No Geometry Nodes targets were found in this blend source."));
             return;
         }
@@ -279,10 +271,7 @@ void FGeometryNodesBridgeSessionManager::ApplySourceCacheToComponents(
             Component->GeometryBindings.Reset();
             Component->ApplyCurveOwnerDescription(FBridgeTargetCapabilities());
             Component->RebuildInputValues(false);
-            if (Component->PreviewMeshComponent != nullptr)
-            {
-                Component->PreviewMeshComponent->ClearAllMeshSections();
-            }
+            Component->ClearCookedPreview();
             Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::TargetUnresolved, TEXT("Select a target for this source."));
             return;
         }

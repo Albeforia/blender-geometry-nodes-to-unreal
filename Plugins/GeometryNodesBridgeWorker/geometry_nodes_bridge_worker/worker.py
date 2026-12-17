@@ -1639,11 +1639,14 @@ class BridgeWorker:
     def build_preview_buffers(self, output: BridgeGeometryOutput, timings: dict):
         if not output.instances:
             return None
-        if any(mesh.buffers is None for mesh in output.meshes):
-            raise ValueError("Missing proxy buffers for Unreal asset preview")
-
         start = time.perf_counter()
-        meshes = [self.build_preview_mesh_payload(mesh.buffers) for mesh in output.meshes]
+        meshes = {}
+        for index, _ in output.instances:
+            if index not in meshes:
+                buffers = output.meshes[index].buffers
+                if buffers is None:
+                    raise ValueError("Missing proxy buffers for flattened geometry")
+                meshes[index] = self.build_preview_mesh_payload(buffers)
         timings["build_parts_ms"] += elapsed_ms(start)
         return self.merge_preview_render_parts(
             ((meshes[index], local) for index, local in output.instances),
@@ -1846,13 +1849,26 @@ class BridgeWorker:
         request_id = str(payload.get("request_id") or "")
         inputs = BridgeGeometryInput.from_payload(payload)
         output, timings, extract_timings = self.evaluate_geometry_input(inputs, mesh_fallback=True)
-        metadata = self.publish_mesh(request_id, inputs, output, timings, extract_timings)
-        if metadata is not None:
-            self.send_for_request(
-                "CookComplete", request_id=request_id, source_handle=inputs.source_handle, target_id=inputs.target_id,
-                output_name=output.name, object_name=output.name, object_count=1,
-                timing_worker_total_ms=elapsed_ms(total_start_time), **timings, **metadata,
-            )
+        procedural, native = output.split_preview()
+        metadata = {}
+        if procedural.instances or (not native.instances and not inputs.asset_proxies):
+            metadata = self.publish_mesh(request_id, inputs, procedural, timings, extract_timings)
+            if metadata is None:
+                return  # ResizeRequired. Never publish a partial preview.
+        if native.instances:
+            placements = self.publish_instances(request_id, inputs, native, timings)
+            if placements is None:
+                return
+            metadata["native_preview"] = placements
+        elif not procedural.instances:
+            # All placements filtered out by GN. Clear the previous preview on the actor.
+            metadata["native_preview"] = {"instance_count": 0}
+
+        self.send_for_request(
+            "CookComplete", request_id=request_id, source_handle=inputs.source_handle, target_id=inputs.target_id,
+            output_name=output.name, object_name=output.name, object_count=1,
+            timing_worker_total_ms=elapsed_ms(total_start_time), **timings, **metadata,
+        )
 
     def publish_mesh(self, request_id, inputs, output, timings, extract_timings):
         start = time.perf_counter()
