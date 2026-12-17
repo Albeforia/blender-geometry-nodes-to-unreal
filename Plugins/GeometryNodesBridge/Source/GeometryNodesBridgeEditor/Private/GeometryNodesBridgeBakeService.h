@@ -3,20 +3,18 @@
 #include "CoreMinimal.h"
 
 class UGeometryNodesBridgeComponent;
-struct FBridgeGeometryOutput;
+struct FBridgeDecodedMesh;
 
 class FGeometryNodesBridgeBakeService final
 {
 public:
     static bool BakeComponent(UGeometryNodesBridgeComponent* Component);
-    static void BakeAll();
-    static bool CanBakeAll();
-    static void CancelBakeAll();
+    static void CancelPendingMeshBakes();
     static bool SelectBakedOutput(UGeometryNodesBridgeComponent* Component);
     static bool DeleteBakedOutput(UGeometryNodesBridgeComponent* Component);
 
 private:
-    struct FBatch;
-    static TSharedPtr<FBatch> ActiveBatch;
-    static bool BakeOutput(UGeometryNodesBridgeComponent* Component, const FBridgeGeometryOutput* Evaluation);
+    struct FPendingMeshBake;
+    static TMap<TWeakObjectPtr<UGeometryNodesBridgeComponent>, TSharedPtr<FPendingMeshBake>> PendingMeshBakes;
+    static bool BakeOutput(UGeometryNodesBridgeComponent* Component, const FBridgeDecodedMesh* FlattenedMesh);
 };

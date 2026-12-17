@@ -1002,7 +1002,6 @@ namespace
             }
         }
 
-        // A level-wide bake cannot determine which assets are still used by unloaded levels.
         if (!bDeleteUnusedAssets)
         {
             return;

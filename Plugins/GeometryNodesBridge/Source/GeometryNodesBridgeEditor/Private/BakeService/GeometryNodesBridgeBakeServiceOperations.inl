@@ -1,5 +1,113 @@
+// A native preview omits the ISM triangles. Only a static mesh bake of such a
+// preview needs a fresh flattened evaluation. The session serializes requests.
+struct FGeometryNodesBridgeBakeService::FPendingMeshBake
+{
+    TWeakObjectPtr<UGeometryNodesBridgeComponent> Component;
+    TWeakObjectPtr<UWorld> World;
+    FString InputKey;
+    FBridgeEvaluationHandle Handle;
+
+    bool CanBake() const
+    {
+        AActor* Owner = Component.IsValid() ? Component->GetOwner() : nullptr;
+        return IsValid(Owner) && World.IsValid() && Owner->GetWorld() == World.Get()
+            && GEditor && !GEditor->PlayWorld && GEditor->GetEditorWorldContext().World() == World.Get()
+            && !FLevelUtils::IsLevelLocked(Owner)
+            && Component->BakeOutputMode == EGeometryNodesBridgeBakeOutputMode::StaticMesh
+            && !Component->TargetId.IsEmpty() && Component->SchemaTargetId == Component->TargetId;
+    }
+
+    void OnEvaluated(const FBridgeEvaluationResult& Result)
+    {
+        PendingMeshBakes.Remove(Component);
+        if (!Component.IsValid())
+        {
+            return;
+        }
+
+        FBridgeGeometryInput Current;
+        FString CurrentKey;
+        FString Error;
+        if (!Result.Succeeded() || !Result.Output || !Result.Output->PreviewMesh.IsSet())
+        {
+            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error,
+                Result.Error.IsEmpty() ? TEXT("No mesh was returned for baking.") : Result.Error);
+        }
+        else if (!CanBake()
+            || !FGeometryNodesBridgeSessionManager::BuildGeometryInput(*Component.Get(), Current, CurrentKey, Error, false)
+            || CurrentKey != InputKey)
+        {
+            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error,
+                TEXT("Actor or inputs changed during evaluation. Bake again."));
+        }
+        else
+        {
+            BakeOutput(Component.Get(), &Result.Output->PreviewMesh.GetValue());
+        }
+    }
+};
+
+TMap<TWeakObjectPtr<UGeometryNodesBridgeComponent>, TSharedPtr<FGeometryNodesBridgeBakeService::FPendingMeshBake>>
+    FGeometryNodesBridgeBakeService::PendingMeshBakes;
+
+bool FGeometryNodesBridgeBakeService::BakeComponent(UGeometryNodesBridgeComponent* Component)
+{
+    if (!IsValid(Component) || Component->BakeOutputMode != EGeometryNodesBridgeBakeOutputMode::StaticMesh
+        || Component->NativePreviewComponents.IsEmpty())
+    {
+        return BakeOutput(Component, nullptr);
+    }
+    if (PendingMeshBakes.Contains(Component))
+    {
+        return true;
+    }
+
+    const TSharedRef<FPendingMeshBake> Bake = MakeShared<FPendingMeshBake>();
+    Bake->Component = Component;
+    Bake->World = Component->GetWorld();
+    if (!Bake->CanBake())
+    {
+        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error,
+            TEXT("Choose a target with a current schema in an unlocked editor level before baking."));
+        return false;
+    }
+
+    FBridgeEvaluationRequest Request;
+    FString Error;
+    if (!FGeometryNodesBridgeSessionManager::BuildGeometryInput(*Component, Request.Input, Bake->InputKey, Error))
+    {
+        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, Error);
+        return false;
+    }
+    Request.BlendFilePath = Request.Input.SourceHandle;
+    Request.RequestedOutputs = EBridgeEvaluationOutputs::Mesh;
+    Bake->Handle = FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().EvaluateGeometry(
+        Request, FOnBridgeEvaluationComplete::CreateSP(Bake, &FPendingMeshBake::OnEvaluated));
+    if (!Bake->Handle.IsValid())
+    {
+        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Could not queue Blender evaluation."));
+        return false;
+    }
+
+    PendingMeshBakes.Add(Component, Bake);
+    Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::CookQueued, TEXT("Evaluating full geometry for static mesh bake."));
+    return true;
+}
+
+void FGeometryNodesBridgeBakeService::CancelPendingMeshBakes()
+{
+    if (FModuleManager::Get().IsModuleLoaded(TEXT("GeometryNodesBridgeRuntime")))
+    {
+        for (const auto& Entry : PendingMeshBakes)
+        {
+            FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().CancelEvaluation(Entry.Value->Handle);
+        }
+    }
+    PendingMeshBakes.Reset();
+}
+
 bool FGeometryNodesBridgeBakeService::BakeOutput(
-    UGeometryNodesBridgeComponent* Component, const FBridgeGeometryOutput* Evaluation)
+    UGeometryNodesBridgeComponent* Component, const FBridgeDecodedMesh* FlattenedMesh)
 {
     check(IsInGameThread());
     if (!IsValid(Component) || !IsValid(Component->GetOwner()))
@@ -24,13 +132,12 @@ bool FGeometryNodesBridgeBakeService::BakeOutput(
 
     if (Component->BakeOutputMode == EGeometryNodesBridgeBakeOutputMode::StaticMesh)
     {
-        if (Evaluation ? !Evaluation->PreviewMesh.IsSet()
-            : (!Component->HasCookedMesh() || !Component->NativePreviewComponents.IsEmpty()))
+        if (!FlattenedMesh && (!Component->HasCookedMesh() || !Component->NativePreviewComponents.IsEmpty()))
         {
             Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("No mesh is available to bake."));
             return false;
         }
-        const FBridgeDecodedMesh& Mesh = Evaluation ? Evaluation->PreviewMesh.GetValue() : Component->GetLastCookedMesh();
+        const FBridgeDecodedMesh& Mesh = FlattenedMesh ? *FlattenedMesh : Component->GetLastCookedMesh();
         if (Mesh.Triangles.IsEmpty() || Mesh.Sections.IsEmpty())
         {
             Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("The mesh has no triangles or sections to bake."));
@@ -79,7 +186,7 @@ bool FGeometryNodesBridgeBakeService::BakeOutput(
     }
     else
     {
-        const FBridgeGeometryOutput* InstanceBake = Evaluation ? Evaluation :
+        const FBridgeGeometryOutput* InstanceBake =
             FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().FindCachedGeometryOutput(Component);
         if (InstanceBake == nullptr || !InstanceBake->HasInstances())
         {
@@ -258,7 +365,7 @@ bool FGeometryNodesBridgeBakeService::BakeOutput(
     }
 
     Component->SetShowingBakedOutput(true);
-    CleanupReplacedBakedOutput(Component, PreviousOutput, /*bDeleteUnusedAssets=*/Evaluation == nullptr);
+    CleanupReplacedBakedOutput(Component, PreviousOutput, /*bDeleteUnusedAssets=*/FlattenedMesh == nullptr);
     if (!Component->ShouldUseAutomationScratchBakeRoot() && !NewPackages.Save())
     {
         Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error,

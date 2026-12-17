@@ -1,6 +1,5 @@
 #include "GeometryNodesBridgeBakeService.h"
 
-#include "GeometryNodesBridgeActor.h"
 #include "GeometryNodesBridgeComponent.h"
 #include "GeometryNodesBridgeRuntimeModule.h"
 #include "GeometryNodesBridgeSessionManager.h"
@@ -14,14 +13,12 @@
 #include "Editor.h"
 #include "Engine/World.h"
 #include "Engine/Level.h"
-#include "Engine/LevelStreaming.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Factories/MaterialFactoryNew.h"
 #include "Factories/MaterialInstanceConstantFactoryNew.h"
 #include "FileHelpers.h"
 #include "GameFramework/Actor.h"
-#include "Framework/Notifications/NotificationManager.h"
 #include "LevelUtils.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
@@ -40,15 +37,11 @@
 #include "StaticMeshResources.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/Package.h"
-#include "Widgets/Notifications/SNotificationList.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogGeometryNodesBridgeBake, Log, All);
-
 
 #include "BakeService/GeometryNodesBridgeBakeServiceHelpers.inl"
 
 #include "BakeService/GeometryNodesBridgeBakeServiceOperations.inl"
-
-#include "BakeService/GeometryNodesBridgeBakeServiceBatch.inl"
 
 #include "BakeService/GeometryNodesBridgeBakeServiceOutputs.inl"
