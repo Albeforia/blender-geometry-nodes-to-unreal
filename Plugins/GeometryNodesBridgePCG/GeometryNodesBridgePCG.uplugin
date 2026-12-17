@@ -3,7 +3,7 @@
   "Version": 1,
   "VersionName": "0.1.0",
   "FriendlyName": "Geometry Nodes Bridge PCG",
-  "Description": "Evaluate Blender Geometry Nodes from PCG graphs in the Unreal Editor.",
+  "Description": "Optional Unreal Editor integration for Geometry Nodes Bridge and PCG.",
   "Category": "Procedural",
   "EnabledByDefault": false,
   "CanContainContent": false,
