@@ -576,6 +576,23 @@ namespace
 
     FString FindDefaultBlenderExecutable()
     {
+        // Prefer the project's pinned Blender even if a newer system installation exists.
+        const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("GeometryNodesBridge"));
+        if (Plugin.IsValid())
+        {
+            const FString Bundled = FPaths::ConvertRelativePathToFull(
+                Plugin->GetBaseDir() / TEXT("ThirdParty/Blender/Win64/blender.exe"));
+            if (FPaths::FileExists(Bundled))
+            {
+                if (FWindowsPlatformMisc::GetFileVersion(Bundled) >= MinimumBlenderVersion)
+                {
+                    return Bundled;
+                }
+                UE_LOG(LogGeometryNodesBridge, Warning,
+                    TEXT("Cannot verify bundled Blender as 5.2 or newer at %s. Checking system installations."), *Bundled);
+            }
+        }
+
         TArray<FString> SteamRoots;
         FString SteamPath;
         if (FWindowsPlatformMisc::QueryRegKey(HKEY_CURRENT_USER, TEXT("Software\\Valve\\Steam"), TEXT("SteamPath"), SteamPath))
@@ -668,7 +685,7 @@ namespace
             return Detected;
         }
 #endif
-        OutError = TEXT("Blender 5.2+ was not found in Steam libraries or Blender Foundation installations. Set Blender Executable Path in Geometry Nodes Bridge settings.");
+        OutError = TEXT("Blender 5.2+ was not found in the plugin's ThirdParty/Blender/Win64 folder, Steam libraries or Blender Foundation installations. Set Blender Executable Path in Geometry Nodes Bridge settings.");
         return FString();
     }
 

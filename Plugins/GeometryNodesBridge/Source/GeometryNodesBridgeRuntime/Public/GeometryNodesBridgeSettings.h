@@ -29,7 +29,7 @@ public:
         Config,
         Category = "Session",
         meta = (
-            ToolTip = "Optional Blender 5.2+ executable or directory. Leave empty to find Blender in Steam libraries and Blender Foundation installations."
+            ToolTip = "Optional Blender 5.2+ executable or directory. Leave empty to prefer the bundled Blender, then search Steam libraries and Blender Foundation installations."
         ))
     FFilePath BlenderExecutablePath;
 

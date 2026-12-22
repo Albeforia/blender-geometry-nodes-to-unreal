@@ -37,6 +37,11 @@ function Sync-BridgePlugin([string]$pluginName, [string]$sourcePath, [string]$ta
         "__pycache__"
     )
 
+    $blenderPath = Join-Path $targetPath "ThirdParty\Blender"
+    $keepBlender = $pluginName -eq "GeometryNodesBridge" -and
+        (Test-Path -LiteralPath $blenderPath -PathType Container) -and
+        -not (Test-Path -LiteralPath (Join-Path $sourcePath "ThirdParty\Blender\Win64\blender.exe"))
+
     if ($PreserveGeneratedArtifacts) {
         Write-Host "Preserving generated plugin artifacts in target."
     }
@@ -65,6 +70,9 @@ function Sync-BridgePlugin([string]$pluginName, [string]$sourcePath, [string]$ta
     if (-not $PreserveGeneratedArtifacts -and (Test-Path -LiteralPath $targetPath)) {
         $pycFiles = Get-ChildItem -LiteralPath $targetPath -Recurse -File -Filter "*.pyc" -ErrorAction SilentlyContinue
         foreach ($pycFile in $pycFiles) {
+            if ($keepBlender -and $pycFile.FullName.StartsWith("$blenderPath\", [StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
             if ($DryRun) {
                 Write-Host "[DryRun] Would remove file: $($pycFile.FullName)"
                 continue
@@ -91,6 +99,16 @@ function Sync-BridgePlugin([string]$pluginName, [string]$sourcePath, [string]$ta
         "/XD", "Binaries", "Intermediate", ".vs", "__pycache__",
         "/XF", "*.pyc"
     )
+
+    # A source-only /MIR must not delete a previously packaged Blender.
+    if ($keepBlender) {
+        # Robocopy purges an extra directory as a whole, ignoring exclusions below it.
+        $exclude = "ThirdParty"
+        if (Test-Path -LiteralPath (Join-Path $sourcePath "ThirdParty") -PathType Container) {
+            $exclude = "ThirdParty\Blender"
+        }
+        $robocopyArgs += @("/XD", (Join-Path $targetPath $exclude), (Join-Path $sourcePath $exclude))
+    }
 
     if ($DryRun) {
         $robocopyArgs += "/L"
