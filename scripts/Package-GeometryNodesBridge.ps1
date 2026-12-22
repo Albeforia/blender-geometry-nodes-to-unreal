@@ -1,6 +1,11 @@
-# Assemble a self-contained Windows editor source plugin from a local Blender ZIP.
+# Package the editor plugin and worker, optionally including a local Blender ZIP.
+[CmdletBinding(DefaultParameterSetName = "Bundled")]
 param(
-    [Parameter(Mandatory = $true)][string]$BlenderZip,
+    [Parameter(Mandatory = $true, ParameterSetName = "Bundled", Position = 0)]
+    [string]$BlenderZip,
+    [Parameter(Mandatory = $true, ParameterSetName = "External")]
+    [switch]$SkipBlender,
+    [Parameter(Position = 1)]
     [string]$OutputDir
 )
 
@@ -8,12 +13,8 @@ $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
 $plugin = Join-Path $repo "Plugins\GeometryNodesBridge"
 $worker = Join-Path $repo "Plugins\GeometryNodesBridgeWorker"
-$archive = Get-Item -LiteralPath $BlenderZip
-if ($archive.PSIsContainer -or $archive.Extension -ne ".zip") {
-    throw "Supply the Blender 5.2+ Windows x64 ZIP with -BlenderZip."
-}
 if (-not $OutputDir) {
-    $OutputDir = Join-Path $repo "Build\Portable"
+    $OutputDir = if ($SkipBlender) { Join-Path $repo "Build\NoBlender" } else { Join-Path $repo "Build\Portable" }
 }
 $outputRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 $destination = Join-Path $outputRoot "GeometryNodesBridge"
@@ -58,13 +59,12 @@ function Get-BlenderVersion([string]$Executable) {
     return $version
 }
 
-# Publish only after all checks pass. Keep staging paths short for Windows PowerShell.
-$stage = Join-Path $outputRoot ([IO.Path]::GetRandomFileName())
-$unpacked = Join-Path $stage "zip"
-$package = Join-Path $stage "plugin"
-[void][IO.Directory]::CreateDirectory($outputRoot)
-New-Item -ItemType Directory -Path $stage | Out-Null
-try {
+function Add-BundledBlender([string]$ZipPath, [string]$StagePath, [string]$PackagePath) {
+    $archive = Get-Item -LiteralPath $ZipPath
+    if ($archive.PSIsContainer -or $archive.Extension -ne ".zip") {
+        throw "Supply the Blender 5.2+ Windows x64 ZIP with -BlenderZip."
+    }
+    $unpacked = Join-Path $StagePath "zip"
     Write-Host "Extracting $($archive.FullName)"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($archive.FullName, $unpacked)
@@ -82,6 +82,19 @@ try {
         }
     }
 
+    $runtime = Join-Path $PackagePath "ThirdParty\Blender"
+    [void][IO.Directory]::CreateDirectory($runtime)
+    [void][IO.Directory]::CreateDirectory((Join-Path $blender "portable"))
+    [IO.Directory]::Move($blender, (Join-Path $runtime "Win64"))
+    Write-Host "Bundled Blender $version"
+}
+
+# Publish only after all checks pass. Keep staging paths short for Windows PowerShell.
+$stage = Join-Path $outputRoot ([IO.Path]::GetRandomFileName())
+$package = Join-Path $stage "plugin"
+[void][IO.Directory]::CreateDirectory($outputRoot)
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
     Copy-BridgeSources $plugin $package
     $workerTarget = Join-Path $package "Resources\GeometryNodesBridgeWorker"
     Copy-BridgeSources $worker $workerTarget
@@ -90,12 +103,14 @@ try {
             throw "Incomplete bridge worker. Missing $file."
         }
     }
-    $runtime = Join-Path $package "ThirdParty\Blender"
-    [void][IO.Directory]::CreateDirectory($runtime)
-    [void][IO.Directory]::CreateDirectory((Join-Path $blender "portable"))
-    [IO.Directory]::Move($blender, (Join-Path $runtime "Win64"))
+    if ($SkipBlender) {
+        Write-Host "Skipping Blender. The editor will need an external Blender 5.2+ executable."
+    }
+    else {
+        Add-BundledBlender $BlenderZip $stage $package
+    }
     [IO.Directory]::Move($package, $destination)
-    Write-Host "Packaged GeometryNodesBridge with Blender $version in $destination"
+    Write-Host "Packaged GeometryNodesBridge in $destination"
 }
 finally {
     # Remove only this invocation's private staging folder.

@@ -4,7 +4,6 @@ param(
     [Parameter(Mandatory = $true)][string]$ProjectRoot,
     [Parameter(Mandatory = $true)][string]$EngineRoot,
     [int]$AutomationTimeoutMinutes = 10,
-    [switch]$SkipSync,
     [switch]$SkipBuild,
     [switch]$FunctionalOnly,
     [switch]$PerfOnly
@@ -287,8 +286,12 @@ $rawTimingCsvPath = Join-Path $projectRootResolved "GeometryNodesBridgeTimingHis
 $latestReportPath = Join-Path $repoRootResolved "GeometryNodesBridgeSmokeLatest.md"
 $runLogDirectory = Join-Path $repoRootResolved ("GeometryNodesBridgeSmokeLogs\{0}_{1}" -f $RunLabel, ([DateTime]::UtcNow.ToString("yyyyMMddTHHmmssZ")))
 $automationReportPath = Join-Path $projectRootResolved "Saved\Automation\GeometryNodesBridgeSmoke"
-$functionalManifestPath = Join-Path $repoRootResolved "Plugins\GeometryNodesBridge\Config\E2ESmokeScenarios.json"
-$perfManifestPath = Join-Path $repoRootResolved "Plugins\GeometryNodesBridge\Config\PerfSmokeBenchmarks.json"
+$projectPlugin = Join-Path $projectRootResolved "Plugins\GeometryNodesBridge"
+if (-not (Test-Path -LiteralPath (Join-Path $projectPlugin "GeometryNodesBridge.uplugin") -PathType Leaf)) {
+    throw "Install the plugin from Package-GeometryNodesBridge.ps1 in $projectPlugin before running automation."
+}
+$functionalManifestPath = Join-Path $projectPlugin "Config\E2ESmokeScenarios.json"
+$perfManifestPath = Join-Path $projectPlugin "Config\PerfSmokeBenchmarks.json"
 $functionalPrefix = "GeometryNodesBridge.E2E"
 $perfPrefix = "GeometryNodesBridge.PerfSmoke"
 $functionalResults = New-Object System.Collections.Generic.List[object]
@@ -312,23 +315,6 @@ $staleCmdProcesses = @(Get-Process -Name "UnrealEditor-Cmd" -ErrorAction Silentl
 if ($staleCmdProcesses.Count -gt 0) {
     $processList = ($staleCmdProcesses | Select-Object -ExpandProperty Id) -join ", "
     throw "One or more UnrealEditor-Cmd processes are already running ($processList). Close or stop those headless editor runs before starting the smoke suite."
-}
-
-if (-not $SkipSync) {
-    $syncArgs = @(
-        "-ExecutionPolicy", "Bypass",
-        "-File", (Join-Path $repoRootResolved "scripts\Sync-GeometryNodesBridgeToProject.ps1"),
-        "-SourcePlugin", (Join-Path $repoRootResolved "Plugins\GeometryNodesBridge"),
-        "-TargetPlugin", (Join-Path $projectRootResolved "Plugins\GeometryNodesBridge")
-    )
-    if ($SkipBuild) {
-        $syncArgs += "-PreserveGeneratedArtifacts"
-    }
-
-    & powershell @syncArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "Plugin sync failed with exit code $LASTEXITCODE"
-    }
 }
 
 if (-not $SkipBuild) {

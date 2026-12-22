@@ -5,7 +5,6 @@ param(
     [Parameter(Mandatory = $true)][string]$ProjectRoot,
     [Parameter(Mandatory = $true)][string]$EngineRoot,
     [int]$AutomationTimeoutMinutes = 20,
-    [switch]$SkipSync,
     [switch]$SkipBuild
 )
 
@@ -421,7 +420,11 @@ if ($projects.Count -ne 1) {
 }
 $projectFile = $projects[0].FullName
 $editorTarget = $projects[0].BaseName + "Editor"
-$manifestPath = Join-Path $repoRootResolved "Plugins\GeometryNodesBridge\Config\PerfBenchmarks.json"
+$projectPlugin = Join-Path $projectRootResolved "Plugins\GeometryNodesBridge"
+if (-not (Test-Path -LiteralPath (Join-Path $projectPlugin "GeometryNodesBridge.uplugin") -PathType Leaf)) {
+    throw "Install the plugin from Package-GeometryNodesBridge.ps1 in $projectPlugin before running automation."
+}
+$manifestPath = Join-Path $projectPlugin "Config\PerfBenchmarks.json"
 $rawTimingCsvPath = Join-Path $projectRootResolved "GeometryNodesBridgeTimingHistory.csv"
 $summaryCsvPath = Join-Path $repoRootResolved "GeometryNodesBridgePerfSummary.csv"
 $latestReportPath = Join-Path $repoRootResolved "GeometryNodesBridgePerfLatestReport.md"
@@ -444,23 +447,6 @@ $staleCmdProcesses = @(Get-Process -Name "UnrealEditor-Cmd" -ErrorAction Silentl
 if ($staleCmdProcesses.Count -gt 0) {
     $processList = ($staleCmdProcesses | Select-Object -ExpandProperty Id) -join ", "
     throw "One or more UnrealEditor-Cmd processes are already running ($processList). Close or stop those headless editor runs before starting the perf loop."
-}
-
-if (-not $SkipSync) {
-    $syncArgs = @(
-        "-ExecutionPolicy", "Bypass",
-        "-File", (Join-Path $repoRootResolved "scripts\Sync-GeometryNodesBridgeToProject.ps1"),
-        "-SourcePlugin", (Join-Path $repoRootResolved "Plugins\GeometryNodesBridge"),
-        "-TargetPlugin", (Join-Path $projectRootResolved "Plugins\GeometryNodesBridge")
-    )
-    if ($SkipBuild) {
-        $syncArgs += "-PreserveGeneratedArtifacts"
-    }
-
-    & powershell @syncArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "Plugin sync failed with exit code $LASTEXITCODE"
-    }
 }
 
 if (-not $SkipBuild) {
