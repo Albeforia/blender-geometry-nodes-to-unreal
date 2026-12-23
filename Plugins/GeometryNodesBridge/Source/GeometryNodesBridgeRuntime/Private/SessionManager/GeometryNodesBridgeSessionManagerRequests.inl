@@ -13,20 +13,8 @@ bool FGeometryNodesBridgeSessionManager::RequestEnsureSourceLoaded(
         return false;
     }
 
-    const FString SourceHandle = Component->GetSourceHandle();
-    const FString BlendFilePath = GetComponentBlendFilePath(Component);
-    if (SourceHandle.IsEmpty() || BlendFilePath.IsEmpty())
-    {
-        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::SourceNotLoaded, TEXT("Select a GeometryNodesBridgeSource with a valid Blend File."));
-        return false;
-    }
-
-    FSourceCache& SourceCache = SourceCaches.FindOrAdd(SourceHandle);
-    SourceCache.BlendFilePath = BlendFilePath;
-
     return QueueEnsureSourceLoadedRequest(
-        SourceHandle,
-        BlendFilePath,
+        Component->Source,
         Component,
         bForceReload,
         bRequestCookAfterDescribe,
@@ -34,8 +22,7 @@ bool FGeometryNodesBridgeSessionManager::RequestEnsureSourceLoaded(
 }
 
 bool FGeometryNodesBridgeSessionManager::QueueEnsureSourceLoadedRequest(
-    const FString& SourceHandle,
-    const FString& BlendFilePath,
+    const UGeometryNodesBridgeSource* Source,
     UGeometryNodesBridgeComponent* Component,
     const bool bForceReload,
     const bool bRequestCookAfterDescribe,
@@ -51,17 +38,17 @@ bool FGeometryNodesBridgeSessionManager::QueueEnsureSourceLoadedRequest(
         return false;
     }
 
-    if (SourceHandle.IsEmpty() || BlendFilePath.IsEmpty())
+    if (!Source || !Source->HasEmbeddedBlend())
     {
         if (IsValid(Component))
         {
-            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::SourceNotLoaded, TEXT("Select a GeometryNodesBridgeSource with a valid Blend File."));
+            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::SourceNotLoaded, TEXT("Select a source with an embedded .blend file or reimport the source."));
         }
         return false;
     }
 
+    const FString SourceHandle = Source->GetPathName();
     FSourceCache& SourceCache = SourceCaches.FindOrAdd(SourceHandle);
-    SourceCache.BlendFilePath = BlendFilePath;
 
     if (SourceCache.bLoaded && !bForceReload)
     {
@@ -90,7 +77,7 @@ bool FGeometryNodesBridgeSessionManager::QueueEnsureSourceLoadedRequest(
             continue;
         }
 
-        if (bForceReload && !ExistingRequest.bForceReload)
+        if (bReimport || (bForceReload && !ExistingRequest.bForceReload))
         {
             continue;
         }
@@ -128,6 +115,16 @@ bool FGeometryNodesBridgeSessionManager::QueueEnsureSourceLoadedRequest(
             BoolToString(ExistingRequest.bRequestCookAfterDescribe),
             BoolToString(ExistingRequest.bRequestInstanceBakeAfterDescribe));
         return true;
+    }
+
+    const FString BlendFilePath = Source->ResolveWorkerBlendFile();
+    if (BlendFilePath.IsEmpty())
+    {
+        if (IsValid(Component))
+        {
+            Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::Error, TEXT("Cannot write the embedded .blend to the project Saved directory."));
+        }
+        return false;
     }
 
     const FString RequestId = MakeRequestId();

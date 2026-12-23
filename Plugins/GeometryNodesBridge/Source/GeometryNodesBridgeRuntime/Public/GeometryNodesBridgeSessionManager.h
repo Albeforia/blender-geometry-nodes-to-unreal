@@ -55,7 +55,6 @@ private:
 
     struct FSourceCache
     {
-        FString BlendFilePath;
         TArray<FBridgeTargetDescriptor> Targets;
         bool bLoaded = false;
     };
@@ -106,7 +105,6 @@ private:
     void HandleSessionLogMessage(const FString& Message);
 
     void RefreshAllComponentConnectionStates() const;
-    TMap<FString, FString> GatherSourcesToRestore() const;
     void ApplySourceCacheToComponents(
         const FString& SourceHandle,
         bool bRequestCookForPendingComponent,
@@ -115,8 +113,7 @@ private:
         bool bRecookPreviews = false);
     void ClearCachedTargetData(const FString& SourceHandle);
     bool QueueEnsureSourceLoadedRequest(
-        const FString& SourceHandle,
-        const FString& BlendFilePath,
+        const UGeometryNodesBridgeSource* Source,
         UGeometryNodesBridgeComponent* Component,
         bool bForceReload,
         bool bRequestCookAfterDescribe,

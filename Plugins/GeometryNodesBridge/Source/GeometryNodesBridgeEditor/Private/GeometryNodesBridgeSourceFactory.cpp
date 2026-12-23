@@ -42,13 +42,11 @@ UObject* UGeometryNodesBridgeSourceFactory::FactoryCreateFile(
         *FPaths::GetExtension(Filename));
 
     UGeometryNodesBridgeSource* SourceAsset = NewObject<UGeometryNodesBridgeSource>(InParent, InClass, InName, Flags);
-    if (SourceAsset == nullptr)
+    if (SourceAsset == nullptr || !SourceAsset->ImportBlendFile(Filename))
     {
         GEditor->GetEditorSubsystem<UImportSubsystem>()->BroadcastAssetPostImport(this, nullptr);
         return nullptr;
     }
-
-    SourceAsset->SetBlendFilePath(Filename);
 
     GEditor->GetEditorSubsystem<UImportSubsystem>()->BroadcastAssetPostImport(this, SourceAsset);
     return SourceAsset;
@@ -73,7 +71,7 @@ void UGeometryNodesBridgeSourceFactory::SetReimportPaths(UObject* Obj, const TAr
     if (Source && NewReimportPaths.Num() == 1 && FactoryCanImport(NewReimportPaths[0]))
     {
         Source->Modify();
-        Source->SetBlendFilePath(NewReimportPaths[0]);
+        Source->SetReimportPath(NewReimportPaths[0]);
     }
 }
 
@@ -81,19 +79,12 @@ EReimportResult::Type UGeometryNodesBridgeSourceFactory::Reimport(UObject* Obj)
 {
     UGeometryNodesBridgeSource* Source = Cast<UGeometryNodesBridgeSource>(Obj);
     if (!Source || !Source->AssetImportData || !FactoryCanImport(Source->BlendFile.FilePath)
-        || !FPaths::FileExists(Source->BlendFile.FilePath)
-        || (!PreferredReimportPath.IsEmpty() && !FactoryCanImport(PreferredReimportPath)))
+        || (!PreferredReimportPath.IsEmpty() && !FactoryCanImport(PreferredReimportPath))
+        || !Source->ImportBlendFile(Source->BlendFile.FilePath))
     {
         return EReimportResult::Failed;
     }
 
-    if (!FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().ReimportSource(Source))
-    {
-        return EReimportResult::Failed;
-    }
-
-    Source->Modify();
-    Source->AssetImportData->Modify();
-    Source->AssetImportData->Update(Source->BlendFile.FilePath);
+    FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().ReimportSource(Source);
     return EReimportResult::Succeeded;
 }

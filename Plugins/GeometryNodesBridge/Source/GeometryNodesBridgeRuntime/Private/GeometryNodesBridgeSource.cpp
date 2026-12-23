@@ -1,5 +1,9 @@
 #include "GeometryNodesBridgeSource.h"
 
+#include "GeometryNodesBridgeRuntimeModule.h"
+#include "HAL/FileManager.h"
+#include "IO/IoHash.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/UnrealType.h"
@@ -10,16 +14,34 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(GeometryNodesBridgeSource)
 
-void UGeometryNodesBridgeSource::SetBlendFilePath(const FString& InBlendFilePath)
+bool UGeometryNodesBridgeSource::ImportBlendFile(const FString& Filename)
 {
-    BlendFile.FilePath = InBlendFilePath.IsEmpty() ? FString() : FPaths::ConvertRelativePathToFull(InBlendFilePath);
-
-#if WITH_EDITORONLY_DATA
-    if (AssetImportData == nullptr)
+    const FString Path = FPaths::ConvertRelativePathToFull(Filename);
+    TArray<uint8> Bytes;
+    const int64 Size = IFileManager::Get().FileSize(*Path);
+    if (!FPaths::GetExtension(Path).Equals(TEXT("blend"), ESearchCase::IgnoreCase)
+        || Size <= 0 || Size > MAX_int32 || !FFileHelper::LoadFileToArray(Bytes, *Path) || Bytes.Num() != Size)
     {
-        AssetImportData = NewObject<UAssetImportData>(this, TEXT("AssetImportData"));
+        UE_LOG(LogGeometryNodesBridge, Warning, TEXT("Could not embed Blender file '%s' (%lld bytes)."), *Path, Size);
+        return false;
     }
 
+    // Preserve the previous snapshot if reading a replacement failed.
+    Modify();
+    EmbeddedBlend = MoveTemp(Bytes);
+    BlendFile.FilePath = Path;
+#if WITH_EDITORONLY_DATA
+    AssetImportData->Modify(false);
+    AssetImportData->Update(Path);
+#endif
+    return true;
+}
+
+void UGeometryNodesBridgeSource::SetReimportPath(const FString& Filename)
+{
+    BlendFile.FilePath = Filename.IsEmpty() ? FString() : FPaths::ConvertRelativePathToFull(Filename);
+
+#if WITH_EDITORONLY_DATA
     AssetImportData->Modify(false);
     if (BlendFile.FilePath.IsEmpty())
     {
@@ -30,6 +52,46 @@ void UGeometryNodesBridgeSource::SetBlendFilePath(const FString& InBlendFilePath
         AssetImportData->UpdateFilenameOnly(BlendFile.FilePath);
     }
 #endif
+}
+
+FString UGeometryNodesBridgeSource::ResolveWorkerBlendFile() const
+{
+    if (!HasEmbeddedBlend())
+    {
+        return {};
+    }
+
+    const FIoHash Hash = FIoHash::HashBuffer(EmbeddedBlend.GetData(), EmbeddedBlend.Num());
+    const FString Directory = FPaths::ConvertRelativePathToFull(
+        FPaths::ProjectSavedDir() / TEXT("GeometryNodesBridge/Blends"));
+    const FString Path = Directory / (LexToString(Hash) + TEXT(".blend"));
+    IFileManager& Files = IFileManager::Get();
+    const auto IsCurrent = [&]()
+    {
+        FIoHashBuilder Builder;
+        return Files.FileSize(*Path) == EmbeddedBlend.Num()
+            && FFileHelper::LoadFileInBlocks(Path, [&Builder](FMemoryView Block) { Builder.Update(Block); })
+            && Builder.Finalize() == Hash;
+    };
+    if (IsCurrent())
+    {
+        return Path;
+    }
+
+    // Publish only complete files, even when two editors share the same Saved directory.
+    const FString Temp = FPaths::CreateTempFilename(*Directory, TEXT("Blend-"), TEXT(".tmp"));
+    if (Files.MakeDirectory(*Directory, true) && FFileHelper::SaveArrayToFile(EmbeddedBlend, *Temp)
+        && Files.Move(*Path, *Temp))
+    {
+        return Path;
+    }
+    Files.Delete(*Temp);
+    if (IsCurrent())
+    {
+        return Path;
+    }
+    UE_LOG(LogGeometryNodesBridge, Error, TEXT("Cannot cache embedded Blender file for '%s' at '%s'."), *GetPathName(), *Path);
+    return {};
 }
 
 void UGeometryNodesBridgeSource::PostInitProperties()
@@ -49,7 +111,14 @@ void UGeometryNodesBridgeSource::PostEditChangeProperty(FPropertyChangedEvent& P
 {
     if (PropertyChangedEvent.GetMemberPropertyName() == GET_MEMBER_NAME_CHECKED(UGeometryNodesBridgeSource, BlendFile))
     {
-        SetBlendFilePath(BlendFile.FilePath);
+        if (!BlendFile.FilePath.IsEmpty() && ImportBlendFile(BlendFile.FilePath))
+        {
+            FGeometryNodesBridgeRuntimeModule::Get().GetSessionManager().ReimportSource(this);
+        }
+        else
+        {
+            SetReimportPath(BlendFile.FilePath);
+        }
     }
     Super::PostEditChangeProperty(PropertyChangedEvent);
 }

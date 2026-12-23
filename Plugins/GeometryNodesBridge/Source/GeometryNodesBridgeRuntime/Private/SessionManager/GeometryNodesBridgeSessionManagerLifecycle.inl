@@ -76,10 +76,17 @@ void FGeometryNodesBridgeSessionManager::HandleSessionStateChanged(const EGeomet
     {
         bRestoreSourcesAfterReconnect = false;
 
-        const TMap<FString, FString> SourcesToRestore = GatherSourcesToRestore();
-        for (const TPair<FString, FString>& Entry : SourcesToRestore)
+        TSet<const UGeometryNodesBridgeSource*> SourcesToRestore;
+        ForEachBridgeComponent([&SourcesToRestore](UGeometryNodesBridgeComponent* Component)
         {
-            QueueEnsureSourceLoadedRequest(Entry.Key, Entry.Value, nullptr, false, false, false);
+            if (Component->Source && Component->Source->HasEmbeddedBlend())
+            {
+                SourcesToRestore.Add(Component->Source);
+            }
+        });
+        for (const UGeometryNodesBridgeSource* Source : SourcesToRestore)
+        {
+            QueueEnsureSourceLoadedRequest(Source, nullptr, false, false, false);
         }
     }
 
@@ -95,8 +102,7 @@ void FGeometryNodesBridgeSessionManager::HandleSessionStateChanged(const EGeomet
                 continue;
             }
 
-            QueueEnsureSourceLoadedRequest(Entry.Key, Entry.Key, Entry.Value.Get(), false, Entry.Value.IsValid(), false);
+            RequestEnsureSourceLoaded(Entry.Value.Get(), false, true, false);
         }
     }
 }
-

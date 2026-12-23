@@ -256,9 +256,9 @@ void FGeometryNodesBridgeSessionManager::NotifySourceChanged(UGeometryNodesBridg
     ReleaseComponentState(Component);
     Component->ResetBridgeData(true);
 
-    if (Component->Source == nullptr || GetComponentBlendFilePath(Component).IsEmpty())
+    if (Component->Source == nullptr || !Component->Source->HasEmbeddedBlend())
     {
-        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::SourceNotLoaded, TEXT("Select a GeometryNodesBridgeSource with a valid Blend File."));
+        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::SourceNotLoaded, TEXT("Select a source with an embedded .blend file or reimport the source."));
         return;
     }
 
@@ -281,13 +281,12 @@ void FGeometryNodesBridgeSessionManager::NotifySourceChanged(UGeometryNodesBridg
 
 bool FGeometryNodesBridgeSessionManager::ReimportSource(const UGeometryNodesBridgeSource* Source)
 {
-    FString SourceHandle;
-    FString BlendFilePath;
-    if (!TryResolveSourceHandleAndBlendFilePath(Source, SourceHandle, BlendFilePath))
+    if (!Source || !Source->HasEmbeddedBlend())
     {
         return false;
     }
 
+    const FString SourceHandle = Source->GetPathName();
     SourceCaches.Remove(SourceHandle);
     ClearCachedTargetData(SourceHandle);
     ForEachBridgeComponent([&](UGeometryNodesBridgeComponent* Component)
@@ -298,10 +297,15 @@ bool FGeometryNodesBridgeSessionManager::ReimportSource(const UGeometryNodesBrid
         }
     });
 
-    // A single source load fans out to all actors using the same blend file.
-    return !IsSessionConnected() || QueueEnsureSourceLoadedRequest(
-        SourceHandle, BlendFilePath, nullptr, /*bForceReload=*/true,
+    // A single source load fans out to all actors using the same source asset.
+    const bool bRefreshed = !IsSessionConnected() || QueueEnsureSourceLoadedRequest(
+        Source, nullptr, /*bForceReload=*/true,
         /*bRequestCookAfterDescribe=*/false, /*bRequestInstanceBakeAfterDescribe=*/false, /*bReimport=*/true);
+    if (!bRefreshed)
+    {
+        UE_LOG(LogGeometryNodesBridge, Warning, TEXT("Reimported '%s', but could not refresh the Blender session."), *SourceHandle);
+    }
+    return bRefreshed;
 }
 
 void FGeometryNodesBridgeSessionManager::WarmSourceOnPreviewDrag(UGeometryNodesBridgeSource* Source, UGeometryNodesBridgeComponent* PreviewComponent)
@@ -311,27 +315,18 @@ void FGeometryNodesBridgeSessionManager::WarmSourceOnPreviewDrag(UGeometryNodesB
         return;
     }
 
-    FString SourceHandle;
-    FString BlendFilePath;
-    if (!TryResolveSourceHandleAndBlendFilePath(Source, SourceHandle, BlendFilePath))
+    if (!Source || !Source->HasEmbeddedBlend())
     {
-        return;
-    }
-
-    const FSourceCache* SourceCache = SourceCaches.Find(SourceHandle);
-    if (SourceCache != nullptr && SourceCache->bLoaded)
-    {
-        QueueEnsureSourceLoadedRequest(SourceHandle, BlendFilePath, PreviewComponent, false, true, false);
         return;
     }
 
     if (Session.IsValid() && Session->IsConnected())
     {
-        QueueEnsureSourceLoadedRequest(SourceHandle, BlendFilePath, PreviewComponent, false, true, false);
+        QueueEnsureSourceLoadedRequest(Source, PreviewComponent, false, true, false);
         return;
     }
 
-    PendingWarmupPreviewComponents.Add(SourceHandle, PreviewComponent);
+    PendingWarmupPreviewComponents.Add(Source->GetPathName(), PreviewComponent);
 
     if (SessionState == EGeometryNodesBridgeConnectionState::Disconnected || SessionState == EGeometryNodesBridgeConnectionState::Error)
     {
@@ -392,9 +387,9 @@ void FGeometryNodesBridgeSessionManager::RefreshComponentSchema(UGeometryNodesBr
         return;
     }
 
-    if (Component->Source == nullptr || GetComponentBlendFilePath(Component).IsEmpty())
+    if (Component->Source == nullptr || !Component->Source->HasEmbeddedBlend())
     {
-        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::SourceNotLoaded, TEXT("Select a GeometryNodesBridgeSource with a valid Blend File."));
+        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::SourceNotLoaded, TEXT("Select a source with an embedded .blend file or reimport the source."));
         return;
     }
 
@@ -428,9 +423,9 @@ void FGeometryNodesBridgeSessionManager::RequestCook(UGeometryNodesBridgeCompone
         return;
     }
 
-    if (Component->Source == nullptr || GetComponentBlendFilePath(Component).IsEmpty())
+    if (Component->Source == nullptr || !Component->Source->HasEmbeddedBlend())
     {
-        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::SourceNotLoaded, TEXT("Select a GeometryNodesBridgeSource with a valid Blend File."));
+        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::SourceNotLoaded, TEXT("Select a source with an embedded .blend file or reimport the source."));
         return;
     }
 
@@ -467,9 +462,9 @@ void FGeometryNodesBridgeSessionManager::RequestInstanceBake(UGeometryNodesBridg
 
     Component->SetShowingBakedOutput(false);
 
-    if (Component->Source == nullptr || GetComponentBlendFilePath(Component).IsEmpty())
+    if (Component->Source == nullptr || !Component->Source->HasEmbeddedBlend())
     {
-        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::SourceNotLoaded, TEXT("Select a GeometryNodesBridgeSource with a valid Blend File."));
+        Component->SetBridgeStatus(EGeometryNodesBridgeComponentStatus::SourceNotLoaded, TEXT("Select a source with an embedded .blend file or reimport the source."));
         Component->bPendingInstancedBake = false;
         return;
     }
@@ -515,4 +510,3 @@ const FBridgeGeometryOutput* FGeometryNodesBridgeSessionManager::FindCachedGeome
 
     return CookedTargetCaches.Find(CookCacheKey);
 }
-

@@ -6,24 +6,6 @@ void FGeometryNodesBridgeSessionManager::RefreshAllComponentConnectionStates() c
     });
 }
 
-TMap<FString, FString> FGeometryNodesBridgeSessionManager::GatherSourcesToRestore() const
-{
-    TMap<FString, FString> SourcesToRestore;
-
-    ForEachBridgeComponent([&SourcesToRestore](UGeometryNodesBridgeComponent* Component)
-    {
-        const FString SourceHandle = Component->GetSourceHandle();
-        if (SourceHandle.IsEmpty())
-        {
-            return;
-        }
-
-        SourcesToRestore.FindOrAdd(SourceHandle, SourceHandle);
-    });
-
-    return SourcesToRestore;
-}
-
 void FGeometryNodesBridgeSessionManager::ClearCachedTargetData(const FString& SourceHandle)
 {
     if (SourceHandle.IsEmpty())
@@ -342,4 +324,3 @@ void FGeometryNodesBridgeSessionManager::ApplySourceCacheToComponents(
         ProcessComponent(PendingComponent);
     }
 }
-

@@ -562,7 +562,7 @@ namespace GeometryNodesBridgeAutomation
         UGeometryNodesBridgeSource* Source = CreateTrackedSource(BlendFilePath);
         if (Source == nullptr)
         {
-            return Fail(TEXT("Failed to allocate a transient GeometryNodesBridgeSource."));
+            return Fail(FString::Printf(TEXT("Failed to import the Blender fixture '%s'."), *BlendFilePath));
         }
 
         TWeakObjectPtr<AGeometryNodesBridgeActor> Actor;
@@ -810,7 +810,10 @@ namespace GeometryNodesBridgeAutomation
             return nullptr;
         }
 
-        Source->SetBlendFilePath(BlendFilePath);
+        if (!Source->ImportBlendFile(BlendFilePath))
+        {
+            return nullptr;
+        }
         ManagedSources.Emplace(Source);
         return Source;
     }

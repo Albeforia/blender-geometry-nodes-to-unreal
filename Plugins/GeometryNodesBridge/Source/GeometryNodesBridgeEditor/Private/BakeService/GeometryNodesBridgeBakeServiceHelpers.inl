@@ -122,14 +122,7 @@ namespace
 
     FString BuildSourceScopeKey(const UGeometryNodesBridgeComponent* Component)
     {
-        if (Component == nullptr || Component->Source == nullptr || Component->Source->BlendFile.FilePath.IsEmpty())
-        {
-            return FString();
-        }
-
-        FString SourceHandle = FPaths::ConvertRelativePathToFull(Component->Source->BlendFile.FilePath);
-        FPaths::NormalizeFilename(SourceHandle);
-        return SourceHandle;
+        return Component && Component->Source ? Component->Source->GetPathName() : FString();
     }
 
     FString BuildSharedPrototypeFolderPath(const UGeometryNodesBridgeComponent* Component)

@@ -369,35 +369,6 @@ namespace
         }
     }
 
-    FString GetComponentBlendFilePath(const UGeometryNodesBridgeComponent* Component)
-    {
-        if (Component == nullptr || Component->Source == nullptr)
-        {
-            return FString();
-        }
-
-        return FPaths::ConvertRelativePathToFull(Component->Source->BlendFile.FilePath);
-    }
-
-    bool TryResolveSourceHandleAndBlendFilePath(
-        const UGeometryNodesBridgeSource* Source,
-        FString& OutSourceHandle,
-        FString& OutBlendFilePath)
-    {
-        OutSourceHandle.Reset();
-        OutBlendFilePath.Reset();
-
-        if (Source == nullptr || Source->BlendFile.FilePath.IsEmpty())
-        {
-            return false;
-        }
-
-        OutBlendFilePath = FPaths::ConvertRelativePathToFull(Source->BlendFile.FilePath);
-        FPaths::NormalizeFilename(OutBlendFilePath);
-        OutSourceHandle = OutBlendFilePath;
-        return !OutSourceHandle.IsEmpty();
-    }
-
     bool TryGetRequestId(const TSharedPtr<FJsonObject>& Payload, FString& OutRequestId)
     {
         OutRequestId.Reset();
@@ -703,4 +674,3 @@ namespace
         }
     }
 }
-

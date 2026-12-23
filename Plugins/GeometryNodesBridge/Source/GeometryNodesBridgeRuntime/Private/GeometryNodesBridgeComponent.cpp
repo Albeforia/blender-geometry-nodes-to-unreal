@@ -1782,14 +1782,7 @@ void UGeometryNodesBridgeComponent::ResetBridgeData(const bool bClearTargetSelec
 
 FString UGeometryNodesBridgeComponent::GetSourceHandle() const
 {
-    if (Source == nullptr || Source->BlendFile.FilePath.IsEmpty())
-    {
-        return FString();
-    }
-
-    FString SourceHandle = FPaths::ConvertRelativePathToFull(Source->BlendFile.FilePath);
-    FPaths::NormalizeFilename(SourceHandle);
-    return SourceHandle;
+    return Source && Source->HasEmbeddedBlend() ? Source->GetPathName() : FString();
 }
 
 const FBridgeTargetDescriptor* UGeometryNodesBridgeComponent::FindTargetDescriptor(const FString& InTargetId) const

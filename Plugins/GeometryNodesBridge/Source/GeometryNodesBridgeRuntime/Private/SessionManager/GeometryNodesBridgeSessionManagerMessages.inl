@@ -35,10 +35,6 @@ void FGeometryNodesBridgeSessionManager::HandleSessionMessageReceived(const FGeo
         GeometryNodesBridge::ParseTargetDescriptors(Message.Payload, Targets);
 
         FSourceCache& SourceCache = SourceCaches.FindOrAdd(SourceHandle);
-        if (SourceCache.BlendFilePath.IsEmpty())
-        {
-            Message.Payload->TryGetStringField(BlendFileFieldName, SourceCache.BlendFilePath);
-        }
         ClearCachedTargetData(SourceHandle);
         SourceCache.Targets = MoveTemp(Targets);
         SourceCache.bLoaded = true;
@@ -601,4 +597,3 @@ void FGeometryNodesBridgeSessionManager::HandleSessionLogMessage(const FString& 
 {
     LastSessionMessage = Message;
 }
-
